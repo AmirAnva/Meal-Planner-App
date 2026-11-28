@@ -89,7 +89,7 @@ func normalizeAccount(account Account) Account {
 }
 
 func (account Account) validate() bool {
-	if account.Name == "" || utf8.RuneCountInString(account.Name) > maxAccountNameLength {
+	if strings.TrimSpace(account.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(account.Name)) > maxAccountNameLength {
 		return false
 	}
 	if account.TypicalServings < 1 || account.TypicalServings > 20 {
@@ -103,6 +103,7 @@ func validPreferences(preferences []string) bool {
 		return false
 	}
 	for _, preference := range preferences {
+		preference = strings.TrimSpace(preference)
 		if preference == "" || utf8.RuneCountInString(preference) > maxPreferenceLength {
 			return false
 		}
@@ -260,6 +261,18 @@ func (api *API) authenticatedAccountID(w http.ResponseWriter, r *http.Request) (
 		return 0, false
 	}
 	return accountID, true
+}
+
+func (api *API) optionalAccountID(r *http.Request) int64 {
+	cookie, err := r.Cookie(accountSessionCookie)
+	if err != nil || cookie.Value == "" {
+		return 0
+	}
+	accountID, err := api.store.GetAccountIDBySession(hashSessionToken(cookie.Value))
+	if err != nil {
+		return 0
+	}
+	return accountID
 }
 
 func (api *API) startAccountSession(w http.ResponseWriter, r *http.Request, accountID int64) error {
