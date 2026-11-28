@@ -8,9 +8,24 @@ import (
 	"strings"
 )
 
+type rowQuerier interface {
+	QueryRow(string, ...any) *sql.Row
+}
+
+func ensureAccountIngredient(query rowQuerier, accountID int64, ingredientID int) error {
+	var exists int
+	if err := query.QueryRow(`SELECT COUNT(*) FROM ingredients WHERE account_id=? AND ingredient_id=?`, accountID, ingredientID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func syncRecipeIngredientsTx(tx *sql.Tx, accountID int64, recipeID int, names []string) error {
 	var exists int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM recipes WHERE recipe_id=?`, recipeID).Scan(&exists); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM recipes WHERE account_id=? AND recipe_id=?`, accountID, recipeID).Scan(&exists); err != nil {
 		return err
 	}
 	if exists == 0 {
@@ -30,7 +45,7 @@ func syncRecipeIngredientsTx(tx *sql.Tx, accountID int64, recipeID int, names []
 		}
 	}
 	// Remove associations that were removed from the legacy Recipe payload.
-	rows, err := tx.Query(`SELECT ri.ingredient_id, i.name FROM recipe_ingredients ri JOIN ingredients i USING(ingredient_id) WHERE ri.recipe_id=?`, recipeID)
+	rows, err := tx.Query(`SELECT ri.ingredient_id, i.name FROM recipe_ingredients ri JOIN ingredients i USING(ingredient_id) WHERE ri.recipe_id=? AND i.account_id=?`, recipeID, accountID)
 	if err != nil {
 		return err
 	}
@@ -61,6 +76,28 @@ func syncRecipeIngredientsTx(tx *sql.Tx, accountID int64, recipeID int, names []
 			if _, err = tx.Exec(`DELETE FROM recipe_ingredients WHERE recipe_id=? AND ingredient_id=?`, recipeID, a.id); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func syncRecipeInputTx(tx *sql.Tx, accountID int64, recipe Recipe) error {
+	if recipe.StructuredIngredients == nil {
+		return syncRecipeIngredientsTx(tx, accountID, recipe.ID, recipe.Ingredients)
+	}
+	if _, err := tx.Exec(`DELETE FROM recipe_ingredients WHERE recipe_id=?`, recipe.ID); err != nil {
+		return err
+	}
+	for _, item := range recipe.StructuredIngredients {
+		name := strings.TrimSpace(item.Name)
+		unit := strings.ToLower(strings.TrimSpace(item.Unit))
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (?,?)`, accountID, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO recipe_ingredients(recipe_id,ingredient_id,quantity,unit)
+			SELECT ?,ingredient_id,?,? FROM ingredients WHERE account_id=? AND name=? COLLATE NOCASE`,
+			recipe.ID, item.Quantity, unit, accountID, name); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -171,6 +208,11 @@ func (r *SQLiteRepository) SetRecipeIngredientsForAccount(accountID int64, recip
 	if exists == 0 {
 		return ErrRecipeNotFound
 	}
+	for _, item := range items {
+		if e = ensureAccountIngredient(tx, accountID, item.IngredientID); e != nil {
+			return e
+		}
+	}
 	if _, e = tx.Exec(`DELETE FROM recipe_ingredients WHERE recipe_id=?`, recipeID); e != nil {
 		return e
 	}
@@ -201,13 +243,22 @@ func (r *SQLiteRepository) SetRecipeIngredientsForAccount(accountID int64, recip
 	if e != nil {
 		return e
 	}
-	if _, e = tx.Exec(`UPDATE recipes SET ingredients=? WHERE recipe_id=?`, string(encoded), recipeID); e != nil {
+	if _, e = tx.Exec(`UPDATE recipes SET ingredients=? WHERE account_id=? AND recipe_id=?`, string(encoded), accountID, recipeID); e != nil {
 		return e
 	}
 	return tx.Commit()
 }
 func (r *SQLiteRepository) ListRecipeIngredients(recipeID int) ([]RecipeIngredient, error) {
-	rows, e := r.db.Query(`SELECT ri.recipe_id,ri.ingredient_id,i.name,ri.quantity,ri.unit FROM recipe_ingredients ri JOIN ingredients i USING(ingredient_id) WHERE ri.recipe_id=? ORDER BY i.name COLLATE NOCASE`, recipeID)
+	return r.ListRecipeIngredientsForAccount(0, recipeID)
+}
+
+func (r *SQLiteRepository) ListRecipeIngredientsForAccount(accountID int64, recipeID int) ([]RecipeIngredient, error) {
+	rows, e := r.db.Query(`SELECT ri.recipe_id,ri.ingredient_id,i.name,ri.quantity,ri.unit
+		FROM recipe_ingredients ri
+		JOIN ingredients i USING(ingredient_id)
+		JOIN recipes r ON r.recipe_id=ri.recipe_id
+		WHERE r.account_id=? AND i.account_id=? AND ri.recipe_id=?
+		ORDER BY i.name COLLATE NOCASE`, accountID, accountID, recipeID)
 	if e != nil {
 		return nil, e
 	}
@@ -250,8 +301,18 @@ func (r *SQLiteRepository) PutPantryItemForAccount(accountID int64, v PantryItem
 			v.Unit = &s
 		}
 	}
-	_, e := r.db.Exec(`INSERT INTO pantry_items(account_id,ingredient_id,quantity,unit) VALUES(?,?,?,?) ON CONFLICT(account_id,ingredient_id) DO UPDATE SET quantity=excluded.quantity,unit=excluded.unit`, accountID, v.IngredientID, v.Quantity, v.Unit)
-	return e
+	tx, e := r.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = ensureAccountIngredient(tx, accountID, v.IngredientID); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(`INSERT INTO pantry_items(account_id,ingredient_id,quantity,unit) VALUES(?,?,?,?) ON CONFLICT(account_id,ingredient_id) DO UPDATE SET quantity=excluded.quantity,unit=excluded.unit`, accountID, v.IngredientID, v.Quantity, v.Unit); e != nil {
+		return e
+	}
+	return tx.Commit()
 }
 func (r *SQLiteRepository) ListPantryItems() ([]PantryItem, error) {
 	return r.ListPantryItemsForAccount(0)
@@ -328,17 +389,19 @@ func (r *SQLiteRepository) CreateGroceryItem(v GroceryItem) (GroceryItem, error)
 	return r.CreateGroceryItemForAccount(0, v)
 }
 func (r *SQLiteRepository) CreateGroceryItemForAccount(accountID int64, v GroceryItem) (GroceryItem, error) {
-	var err error
-	if v, err = normalizeGroceryItem(v); err != nil {
+	tx, err := r.db.Begin()
+	if err != nil {
 		return GroceryItem{}, err
 	}
-	res, e := r.db.Exec(`INSERT INTO grocery_items(account_id,ingredient_id,name,quantity,unit,purchased) VALUES(?,?,?,?,?,?)`, accountID, v.IngredientID, v.Name, v.Quantity, v.Unit, v.Purchased)
-	if e != nil {
-		return GroceryItem{}, e
+	defer tx.Rollback()
+	created, err := upsertUnpurchasedGroceryItemTx(tx, accountID, v)
+	if err != nil {
+		return GroceryItem{}, err
 	}
-	id, e := res.LastInsertId()
-	v.ID = int(id)
-	return v, e
+	if err := tx.Commit(); err != nil {
+		return GroceryItem{}, err
+	}
+	return created, nil
 }
 func (r *SQLiteRepository) ListGroceryItems() ([]GroceryItem, error) {
 	return r.ListGroceryItemsForAccount(0)
@@ -384,6 +447,11 @@ func (r *SQLiteRepository) UpdateGroceryItemForAccount(accountID int64, v Grocer
 	var err error
 	if v, err = normalizeGroceryItem(v); err != nil {
 		return GroceryItem{}, err
+	}
+	if v.IngredientID != nil {
+		if err := ensureAccountIngredient(r.db, accountID, *v.IngredientID); err != nil {
+			return GroceryItem{}, err
+		}
 	}
 	res, e := r.db.Exec(`UPDATE grocery_items SET ingredient_id=?,name=?,quantity=?,unit=?,purchased=? WHERE account_id=? AND grocery_item_id=?`, v.IngredientID, v.Name, v.Quantity, v.Unit, v.Purchased, accountID, v.ID)
 	if e != nil {
