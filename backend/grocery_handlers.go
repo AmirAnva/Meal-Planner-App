@@ -75,7 +75,7 @@ func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid recipe ingredient associations")
 		return
 	}
-	items, err := api.store.ListRecipeIngredients(id)
+	items, err := api.store.ListRecipeIngredientsForAccount(accountID, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load recipe ingredients")
 		return
@@ -234,4 +234,45 @@ func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (api *API) getRecipeIngredients(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid recipe id")
+		return
+	}
+	if _, err := api.store.GetRecipeForAccount(accountID, id); err != nil {
+		if errors.Is(err, ErrRecipeNotFound) {
+			writeError(w, http.StatusNotFound, "recipe not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "could not load recipe")
+		}
+		return
+	}
+	items, err := api.store.ListRecipeIngredientsForAccount(accountID, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load ingredients")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string][]RecipeIngredient{"ingredients": items})
+}
+
+func (api *API) transferGrocery(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid grocery id")
+		return
+	}
+	if err := api.store.MovePurchasedGroceryForAccount(accountID, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "grocery item not found")
+		} else {
+			writeError(w, http.StatusConflict, "transfer failed; item retained: "+err.Error())
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
