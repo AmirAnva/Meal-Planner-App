@@ -1,164 +1,278 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
+	"net/http"
 	"strconv"
-	"strings"
 )
 
-var ErrRecipeNameRequired = errors.New("recipe name is required")
-
-// Recipe is the application model for a saved recipe. Persistence is handled
-// by SQLiteRepository, keeping SQL concerns out of the model.
-type Recipe struct {
-	Category              string                  `json:"category,omitempty"`
-	Tags                  string                  `json:"tags,omitempty"`
-	Dietary               string                  `json:"dietary,omitempty"`
-	ID                    int                     `json:"id"`
-	Name                  string                  `json:"name"`
-	Ingredients           []string                `json:"ingredients"`
-	Instructions          []string                `json:"instructions"`
-	StructuredIngredients []RecipeIngredientInput `json:"structured_ingredients,omitempty"`
+func decodeRequest(r *http.Request, value any) error {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(value)
 }
 
-// Ingredient is a reusable ingredient identity shared across recipes, pantry,
-// and grocery items.
-type Ingredient struct {
-	ID   int    `json:"id"`
-	Name string `json:"name"`
-}
-type RecipeIngredient struct {
-	RecipeID     int        `json:"recipe_id"`
-	IngredientID int        `json:"ingredient_id"`
-	Ingredient   Ingredient `json:"ingredient,omitempty"`
-	Quantity     *float64   `json:"quantity"`
-	Unit         *string    `json:"unit"`
-}
-
-func (v RecipeIngredient) Validate() error {
-	if v.RecipeID <= 0 {
-		return errors.New("recipe id must be positive")
-	}
-	if v.IngredientID <= 0 {
-		return errors.New("ingredient id must be positive")
-	}
-	if v.Quantity != nil && (math.IsNaN(*v.Quantity) || math.IsInf(*v.Quantity, 0) || *v.Quantity < 0) {
-		return errors.New("recipe ingredient quantity must be a finite non-negative number")
-	}
-	if v.Unit != nil && strings.TrimSpace(*v.Unit) == "" {
-		return errors.New("recipe ingredient unit must not be empty")
-	}
-	return nil
-}
-
-type GroceryItem struct {
-	ID           int      `json:"id"`
-	IngredientID *int     `json:"ingredient_id"`
-	Name         *string  `json:"name"`
-	Quantity     *float64 `json:"quantity"`
-	Unit         *string  `json:"unit"`
-	Purchased    bool     `json:"purchased"`
-}
-type PantryItem struct {
-	IngredientID int        `json:"ingredient_id"`
-	Ingredient   Ingredient `json:"ingredient,omitempty"`
-	Quantity     float64    `json:"quantity"`
-	Unit         *string    `json:"unit"`
-}
-
-type RecipeIngredientInput struct {
-	Name     string  `json:"name"`
-	Quantity float64 `json:"quantity"`
-	Unit     string  `json:"unit"`
-}
-
-func (r *Recipe) prepareStructuredIngredients() {
-	if r.StructuredIngredients == nil {
+func (api *API) listIngredients(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	items, err := api.store.ListIngredientsForAccount(accountID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load ingredients")
 		return
 	}
-	r.Ingredients = make([]string, 0, len(r.StructuredIngredients))
-	for _, ingredient := range r.StructuredIngredients {
-		r.Ingredients = append(r.Ingredients, strconv.FormatFloat(ingredient.Quantity, 'f', -1, 64)+" "+strings.TrimSpace(ingredient.Unit)+" "+strings.TrimSpace(ingredient.Name))
-	}
+	writeJSON(w, http.StatusOK, items)
 }
 
-func (r Recipe) Validate() error {
-	if len(r.Category) > 100 || len(r.Tags) > 500 || len(r.Dietary) > 500 {
-		return errors.New("recipe labels are too long")
+func (api *API) createIngredient(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	var item Ingredient
+	if decodeRequest(r, &item) != nil {
+		writeError(w, http.StatusBadRequest, "invalid ingredient JSON")
+		return
 	}
-	if strings.TrimSpace(r.Name) == "" {
-		return ErrRecipeNameRequired
+	created, err := api.store.CreateIngredientForAccount(accountID, item)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "name is required or ingredient already exists")
+		return
 	}
-	if r.StructuredIngredients != nil {
-		if len(r.StructuredIngredients) == 0 {
-			return fmt.Errorf("at least one ingredient is required")
+	w.Header().Set("Location", "/api/ingredients/"+strconv.Itoa(created.ID))
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
+		return
+	}
+	var input struct {
+		Ingredients []RecipeIngredient `json:"ingredients"`
+	}
+	if decodeRequest(r, &input) != nil || input.Ingredients == nil {
+		writeError(w, http.StatusBadRequest, "ingredients must be an array")
+		return
+	}
+	for i := range input.Ingredients {
+		if input.Ingredients[i].RecipeID == 0 {
+			input.Ingredients[i].RecipeID = id
 		}
-		seen := map[string]bool{}
-		for _, ingredient := range r.StructuredIngredients {
-			name := strings.ToLower(strings.TrimSpace(ingredient.Name))
-			if name == "" || len(ingredient.Name) > 120 || strings.TrimSpace(ingredient.Unit) == "" || len(ingredient.Unit) > 30 || ingredient.Quantity <= 0 || math.IsNaN(ingredient.Quantity) || math.IsInf(ingredient.Quantity, 0) || seen[name] {
-				return fmt.Errorf("invalid or duplicate ingredient")
-			}
-			seen[name] = true
+		if input.Ingredients[i].RecipeID != id {
+			writeError(w, http.StatusBadRequest, "recipe_id must match the URL")
+			return
 		}
-		validInstruction := false
-		for _, instruction := range r.Instructions {
-			if strings.TrimSpace(instruction) != "" {
-				validInstruction = true
-				break
-			}
-		}
-		if !validInstruction {
-			return fmt.Errorf("instructions are required")
+		if _, err := api.store.GetIngredientForAccount(accountID, input.Ingredients[i].IngredientID); err != nil {
+			writeError(w, http.StatusBadRequest, "ingredient not found")
+			return
 		}
 	}
-	return nil
-}
-
-// Day groups meal assignments for one calendar date.
-type Day struct {
-	ID    int    `json:"id"`
-	Date  string `json:"date"`
-	Meals []Meal `json:"meals,omitempty"`
-}
-
-func (d Day) Validate() error {
-	if strings.TrimSpace(d.Date) == "" {
-		return errors.New("day date is required")
+	if err := api.store.SetRecipeIngredientsForAccount(accountID, id, input.Ingredients); err != nil {
+		if errors.Is(err, ErrRecipeNotFound) {
+			writeError(w, http.StatusNotFound, "recipe not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid recipe ingredient associations")
+		return
 	}
-	return nil
-}
-
-// MealType is one of the supported daily meal slots.
-type MealType string
-
-const (
-	Breakfast MealType = "breakfast"
-	Lunch     MealType = "lunch"
-	Dinner    MealType = "dinner"
-)
-
-func (t MealType) Valid() bool { return t == Breakfast || t == Lunch || t == Dinner }
-
-// Meal assigns one recipe to one meal slot on a day.
-type Meal struct {
-	ID       int      `json:"id"`
-	DayID    int      `json:"day_id"`
-	RecipeID int      `json:"recipe_id"`
-	MealType MealType `json:"meal_type"`
-	Recipe   Recipe   `json:"recipe"`
-}
-
-func (m Meal) Validate() error {
-	if !m.MealType.Valid() {
-		return errors.New("meal type must be breakfast, lunch, or dinner")
+	items, err := api.store.ListRecipeIngredientsForAccount(accountID, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load recipe ingredients")
+		return
 	}
-	return nil
+	writeJSON(w, http.StatusOK, map[string][]RecipeIngredient{"ingredients": items})
 }
 
-// calendar is the API response containing meal assignments for each day.
-type calendar struct {
-	Days []Day `json:"days"`
+func (api *API) listPantryItems(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	items, err := api.store.ListPantryItemsForAccount(accountID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load pantry")
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (api *API) savePantryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	var item PantryItem
+	if decodeRequest(r, &item) != nil {
+		writeError(w, http.StatusBadRequest, "invalid pantry item JSON")
+		return
+	}
+	if _, err := api.store.GetIngredientForAccount(accountID, item.IngredientID); err != nil {
+		writeError(w, http.StatusNotFound, "ingredient not found")
+		return
+	}
+	if err := api.store.PutPantryItemForAccount(accountID, item); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid pantry item")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) listGroceryItems(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	items, err := api.store.ListGroceryItemsForAccount(accountID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load grocery list")
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (api *API) createGroceryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	var item GroceryItem
+	if decodeRequest(r, &item) != nil {
+		writeError(w, http.StatusBadRequest, "invalid grocery item JSON")
+		return
+	}
+	if item.IngredientID != nil {
+		if _, err := api.store.GetIngredientForAccount(accountID, *item.IngredientID); err != nil {
+			writeError(w, http.StatusBadRequest, "ingredient not found")
+			return
+		}
+	}
+	created, err := api.store.CreateGroceryItemForAccount(accountID, item)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "grocery item needs an ingredient or name and valid values")
+		return
+	}
+	w.Header().Set("Location", "/api/grocery-list/"+strconv.Itoa(created.ID))
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (api *API) updateGroceryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "grocery item id must be a positive integer")
+		return
+	}
+	if _, err := api.store.GetGroceryItemForAccount(accountID, id); errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "grocery item not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load grocery item")
+		return
+	}
+	var item GroceryItem
+	if decodeRequest(r, &item) != nil {
+		writeError(w, http.StatusBadRequest, "invalid grocery item JSON")
+		return
+	}
+	item.ID = id
+	if item.IngredientID != nil {
+		if _, err := api.store.GetIngredientForAccount(accountID, *item.IngredientID); err != nil {
+			writeError(w, http.StatusBadRequest, "ingredient not found")
+			return
+		}
+	}
+	updated, err := api.store.UpdateGroceryItemForAccount(accountID, item)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "grocery item needs an ingredient or name and valid values")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (api *API) deleteGroceryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "grocery item id must be a positive integer")
+		return
+	}
+	if err := api.store.DeleteGroceryItemForAccount(accountID, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "grocery item not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "could not delete grocery item")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	var input struct {
+		RecipeIDs []int `json:"recipe_ids"`
+		AddToList bool  `json:"add_to_list"`
+	}
+	if decodeRequest(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "invalid grocery generation JSON")
+		return
+	}
+	items, err := api.store.GenerateGroceryRequirementsForAccount(accountID, input.RecipeIDs)
+	if errors.Is(err, ErrInvalidGroceryItem) {
+		writeError(w, http.StatusBadRequest, "recipe_ids must contain at least one positive recipe id")
+		return
+	}
+	if errors.Is(err, ErrRecipeNotFound) {
+		writeError(w, http.StatusNotFound, "recipe not found")
+		return
+	}
+	if errors.Is(err, ErrIncompleteRecipeIngredients) {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not generate grocery requirements")
+		return
+	}
+	response := struct {
+		Requirements []GroceryRequirement `json:"requirements"`
+		Added        []GroceryItem        `json:"added"`
+	}{Requirements: items, Added: []GroceryItem{}}
+	if input.AddToList {
+		response.Added, err = api.store.AddMissingRequirementsForAccount(accountID, items)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not add requirements to grocery list")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (api *API) getRecipeIngredients(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid recipe id")
+		return
+	}
+	if _, err := api.store.GetRecipeForAccount(accountID, id); err != nil {
+		if errors.Is(err, ErrRecipeNotFound) {
+			writeError(w, http.StatusNotFound, "recipe not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "could not load recipe")
+		}
+		return
+	}
+	items, err := api.store.ListRecipeIngredientsForAccount(accountID, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load ingredients")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string][]RecipeIngredient{"ingredients": items})
+}
+
+func (api *API) transferGrocery(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid grocery id")
+		return
+	}
+	if err := api.store.MovePurchasedGroceryForAccount(accountID, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "grocery item not found")
+		} else {
+			writeError(w, http.StatusConflict, "transfer failed; item retained: "+err.Error())
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
