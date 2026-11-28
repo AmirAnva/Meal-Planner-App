@@ -401,17 +401,19 @@ func normalizeGroceryItem(v GroceryItem) (GroceryItem, error) {
 }
 
 func (r *SQLiteRepository) CreateGroceryItem(v GroceryItem) (GroceryItem, error) {
-	var err error
-	if v, err = normalizeGroceryItem(v); err != nil {
+	tx, err := r.db.Begin()
+	if err != nil {
 		return GroceryItem{}, err
 	}
-	res, e := r.db.Exec(`INSERT INTO grocery_items(ingredient_id,name,quantity,unit,purchased) VALUES(?,?,?,?,?)`, v.IngredientID, v.Name, v.Quantity, v.Unit, v.Purchased)
-	if e != nil {
-		return GroceryItem{}, e
+	defer tx.Rollback()
+	created, err := upsertUnpurchasedGroceryItemTx(tx, v)
+	if err != nil {
+		return GroceryItem{}, err
 	}
-	id, e := res.LastInsertId()
-	v.ID = int(id)
-	return v, e
+	if err := tx.Commit(); err != nil {
+		return GroceryItem{}, err
+	}
+	return created, nil
 }
 func (r *SQLiteRepository) ListGroceryItems() ([]GroceryItem, error) {
 	rows, e := r.db.Query(`SELECT grocery_item_id,ingredient_id,name,quantity,unit,purchased FROM grocery_items ORDER BY grocery_item_id`)
@@ -472,4 +474,24 @@ func (r *SQLiteRepository) DeleteGroceryItem(id int) error {
 		e = sql.ErrNoRows
 	}
 	return e
+}
+
+// Save structured associations in the same transaction as the recipe itself.
+func syncRecipeInputTx(tx *sql.Tx, recipe Recipe) error {
+	if recipe.StructuredIngredients == nil {
+		return syncRecipeIngredientsTx(tx, recipe.ID, recipe.Ingredients)
+	}
+	if _, err := tx.Exec(`DELETE FROM recipe_ingredients WHERE recipe_id=?`, recipe.ID); err != nil {
+		return err
+	}
+	for _, item := range recipe.StructuredIngredients {
+		name, unit := strings.TrimSpace(item.Name), strings.ToLower(strings.TrimSpace(item.Unit))
+		if _, err := tx.Exec(`INSERT INTO ingredients(name) VALUES (?) ON CONFLICT(name) DO NOTHING`, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO recipe_ingredients(recipe_id,ingredient_id,quantity,unit) SELECT ?,ingredient_id,?,? FROM ingredients WHERE name=?`, recipe.ID, item.Quantity, unit, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }

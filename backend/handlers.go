@@ -26,6 +26,7 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 	mux.HandleFunc("POST /api/ingredients", api.createIngredient)
 	mux.HandleFunc("DELETE /api/ingredients/{id}", api.deleteIngredient)
 	mux.HandleFunc("PUT /api/recipes/{id}/ingredients", api.setRecipeIngredients)
+	mux.HandleFunc("GET /api/recipes/{id}/ingredients", api.getRecipeIngredients)
 	mux.HandleFunc("GET /api/pantry-items", api.listPantryItems)
 	mux.HandleFunc("POST /api/pantry-items", api.addPantryItem)
 	mux.HandleFunc("PUT /api/pantry-items", api.savePantryItem)
@@ -43,6 +44,7 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 	mux.HandleFunc("GET /api/grocery", api.listGroceryItems)
 	mux.HandleFunc("POST /api/grocery", api.createGroceryItem)
 	mux.HandleFunc("DELETE /api/grocery/{id}", api.deleteGroceryItem)
+	mux.HandleFunc("POST /api/grocery-list/{id}/transfer", api.transferGrocery)
 	mux.HandleFunc("GET /api/calendar", api.getCalendar)
 	mux.HandleFunc("POST /api/calendar/meals", api.assignCalendarMeal)
 	mux.HandleFunc("DELETE /api/calendar/meals", api.removeCalendarMeal)
@@ -173,6 +175,10 @@ func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recipe.ID = id
+	if err := recipe.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	updated, err := api.store.UpdateRecipe(recipe)
 	if err != nil {
 		if errors.Is(err, ErrRecipeNameRequired) {
@@ -217,7 +223,7 @@ func (api *API) createRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := recipe.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, "name is required")
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	created, err := api.store.CreateRecipe(recipe)
