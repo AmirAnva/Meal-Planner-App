@@ -14,8 +14,9 @@ func decodeRequest(r *http.Request, value any) error {
 	return decoder.Decode(value)
 }
 
-func (api *API) listIngredients(w http.ResponseWriter, _ *http.Request) {
-	items, err := api.store.ListIngredients()
+func (api *API) listIngredients(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	items, err := api.store.ListIngredientsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load ingredients")
 		return
@@ -24,12 +25,13 @@ func (api *API) listIngredients(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (api *API) createIngredient(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var item Ingredient
 	if decodeRequest(r, &item) != nil {
 		writeError(w, http.StatusBadRequest, "invalid ingredient JSON")
 		return
 	}
-	created, err := api.store.CreateIngredient(item)
+	created, err := api.store.CreateIngredientForAccount(accountID, item)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "name is required or ingredient already exists")
 		return
@@ -39,6 +41,7 @@ func (api *API) createIngredient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
@@ -59,12 +62,12 @@ func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "recipe_id must match the URL")
 			return
 		}
-		if _, err := api.store.GetIngredient(input.Ingredients[i].IngredientID); err != nil {
+		if _, err := api.store.GetIngredientForAccount(accountID, input.Ingredients[i].IngredientID); err != nil {
 			writeError(w, http.StatusBadRequest, "ingredient not found")
 			return
 		}
 	}
-	if err := api.store.SetRecipeIngredients(id, input.Ingredients); err != nil {
+	if err := api.store.SetRecipeIngredientsForAccount(accountID, id, input.Ingredients); err != nil {
 		if errors.Is(err, ErrRecipeNotFound) {
 			writeError(w, http.StatusNotFound, "recipe not found")
 			return
@@ -80,8 +83,9 @@ func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]RecipeIngredient{"ingredients": items})
 }
 
-func (api *API) listPantryItems(w http.ResponseWriter, _ *http.Request) {
-	items, err := api.store.ListPantryItems()
+func (api *API) listPantryItems(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	items, err := api.store.ListPantryItemsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load pantry")
 		return
@@ -90,24 +94,26 @@ func (api *API) listPantryItems(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (api *API) savePantryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var item PantryItem
 	if decodeRequest(r, &item) != nil {
 		writeError(w, http.StatusBadRequest, "invalid pantry item JSON")
 		return
 	}
-	if _, err := api.store.GetIngredient(item.IngredientID); err != nil {
+	if _, err := api.store.GetIngredientForAccount(accountID, item.IngredientID); err != nil {
 		writeError(w, http.StatusNotFound, "ingredient not found")
 		return
 	}
-	if err := api.store.PutPantryItem(item); err != nil {
+	if err := api.store.PutPantryItemForAccount(accountID, item); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid pantry item")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (api *API) listGroceryItems(w http.ResponseWriter, _ *http.Request) {
-	items, err := api.store.ListGroceryItems()
+func (api *API) listGroceryItems(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	items, err := api.store.ListGroceryItemsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load grocery list")
 		return
@@ -116,18 +122,19 @@ func (api *API) listGroceryItems(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (api *API) createGroceryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var item GroceryItem
 	if decodeRequest(r, &item) != nil {
 		writeError(w, http.StatusBadRequest, "invalid grocery item JSON")
 		return
 	}
 	if item.IngredientID != nil {
-		if _, err := api.store.GetIngredient(*item.IngredientID); err != nil {
+		if _, err := api.store.GetIngredientForAccount(accountID, *item.IngredientID); err != nil {
 			writeError(w, http.StatusBadRequest, "ingredient not found")
 			return
 		}
 	}
-	created, err := api.store.CreateGroceryItem(item)
+	created, err := api.store.CreateGroceryItemForAccount(accountID, item)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "grocery item needs an ingredient or name and valid values")
 		return
@@ -137,12 +144,13 @@ func (api *API) createGroceryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) updateGroceryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "grocery item id must be a positive integer")
 		return
 	}
-	if _, err := api.store.GetGroceryItem(id); errors.Is(err, sql.ErrNoRows) {
+	if _, err := api.store.GetGroceryItemForAccount(accountID, id); errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "grocery item not found")
 		return
 	} else if err != nil {
@@ -156,12 +164,12 @@ func (api *API) updateGroceryItem(w http.ResponseWriter, r *http.Request) {
 	}
 	item.ID = id
 	if item.IngredientID != nil {
-		if _, err := api.store.GetIngredient(*item.IngredientID); err != nil {
+		if _, err := api.store.GetIngredientForAccount(accountID, *item.IngredientID); err != nil {
 			writeError(w, http.StatusBadRequest, "ingredient not found")
 			return
 		}
 	}
-	updated, err := api.store.UpdateGroceryItem(item)
+	updated, err := api.store.UpdateGroceryItemForAccount(accountID, item)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "grocery item needs an ingredient or name and valid values")
 		return
@@ -170,12 +178,13 @@ func (api *API) updateGroceryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) deleteGroceryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "grocery item id must be a positive integer")
 		return
 	}
-	if err := api.store.DeleteGroceryItem(id); err != nil {
+	if err := api.store.DeleteGroceryItemForAccount(accountID, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "grocery item not found")
 			return
@@ -187,6 +196,7 @@ func (api *API) deleteGroceryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var input struct {
 		RecipeIDs []int `json:"recipe_ids"`
 		AddToList bool  `json:"add_to_list"`
@@ -195,7 +205,7 @@ func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid grocery generation JSON")
 		return
 	}
-	items, err := api.store.GenerateGroceryRequirements(input.RecipeIDs)
+	items, err := api.store.GenerateGroceryRequirementsForAccount(accountID, input.RecipeIDs)
 	if errors.Is(err, ErrInvalidGroceryItem) {
 		writeError(w, http.StatusBadRequest, "recipe_ids must contain at least one positive recipe id")
 		return
@@ -217,7 +227,7 @@ func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
 		Added        []GroceryItem        `json:"added"`
 	}{Requirements: items, Added: []GroceryItem{}}
 	if input.AddToList {
-		response.Added, err = api.store.AddMissingRequirements(items)
+		response.Added, err = api.store.AddMissingRequirementsForAccount(accountID, items)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not add requirements to grocery list")
 			return
