@@ -25,7 +25,9 @@ func syncRecipeIngredientsTx(tx *sql.Tx, recipeID int, names []string) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO recipe_ingredients(recipe_id, ingredient_id, quantity, unit)
  SELECT ?, ingredient_id, ?, ? FROM ingredients WHERE name=?
- ON CONFLICT(recipe_id, ingredient_id) DO UPDATE SET quantity=excluded.quantity, unit=excluded.unit`,
+ ON CONFLICT(recipe_id, ingredient_id) DO UPDATE SET
+   quantity=CASE WHEN excluded.quantity IS NOT NULL THEN excluded.quantity ELSE recipe_ingredients.quantity END,
+   unit=CASE WHEN excluded.unit IS NOT NULL THEN excluded.unit ELSE recipe_ingredients.unit END`,
 			recipeID, line.quantity, line.unit, line.name); err != nil {
 			return err
 		}
@@ -285,6 +287,7 @@ func (r *SQLiteRepository) AddPantryItem(v PantryItem) (PantryItem, bool, error)
 		return PantryItem{}, false, errors.New("pantry unit is required")
 	}
 	unit := strings.TrimSpace(*v.Unit)
+	unit = strings.ToLower(unit)
 	if err := (PantryQuantity{Quantity: v.Quantity, Unit: unit}).Validate(); err != nil {
 		return PantryItem{}, false, err
 	}
@@ -296,43 +299,41 @@ func (r *SQLiteRepository) AddPantryItem(v PantryItem) (PantryItem, bool, error)
 	}
 	defer tx.Rollback()
 
-	result, err := tx.Exec(`INSERT INTO pantry_items(ingredient_id,quantity,unit) VALUES(?,?,?)
- ON CONFLICT(ingredient_id) DO NOTHING`, v.IngredientID, v.Quantity, unit)
-	if err != nil {
-		return PantryItem{}, false, err
-	}
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return PantryItem{}, false, err
-	}
-	if inserted == 0 {
-		result, err = tx.Exec(`UPDATE pantry_items SET quantity=quantity+?
- WHERE ingredient_id=? AND unit=?`, v.Quantity, v.IngredientID, unit)
+	var existingQuantity float64
+	var existingUnit sql.NullString
+	err = tx.QueryRow(`SELECT quantity, unit FROM pantry_items WHERE ingredient_id=?`, v.IngredientID).Scan(&existingQuantity, &existingUnit)
+	if errors.Is(err, sql.ErrNoRows) {
+		result, err := tx.Exec(`INSERT INTO pantry_items(ingredient_id,quantity,unit) VALUES(?,?,?)`, v.IngredientID, v.Quantity, unit)
 		if err != nil {
 			return PantryItem{}, false, err
 		}
-		updated, err := result.RowsAffected()
-		if err != nil {
+		if _, err := result.RowsAffected(); err != nil {
 			return PantryItem{}, false, err
 		}
-		if updated == 0 {
-			var existingUnit sql.NullString
-			if err := tx.QueryRow(`SELECT unit FROM pantry_items WHERE ingredient_id=?`, v.IngredientID).Scan(&existingUnit); err != nil {
-				return PantryItem{}, false, err
-			}
-			if !existingUnit.Valid || existingUnit.String != unit {
-				return PantryItem{}, false, ErrPantryUnitMismatch
-			}
-			return PantryItem{}, false, errors.New("pantry quantity was not updated")
-		}
-		if err := tx.QueryRow(`SELECT quantity FROM pantry_items WHERE ingredient_id=?`, v.IngredientID).Scan(&v.Quantity); err != nil {
+		if err := tx.Commit(); err != nil {
 			return PantryItem{}, false, err
 		}
+		return v, true, nil
+	}
+	if err != nil {
+		return PantryItem{}, false, err
+	}
+
+	existingUnitName := ""
+	if existingUnit.Valid {
+		existingUnitName = strings.ToLower(strings.TrimSpace(existingUnit.String))
+	}
+	if existingUnitName != unit {
+		return PantryItem{}, false, ErrPantryUnitMismatch
+	}
+	v.Quantity = existingQuantity + v.Quantity
+	if _, err := tx.Exec(`UPDATE pantry_items SET quantity=?, unit=? WHERE ingredient_id=?`, v.Quantity, unit, v.IngredientID); err != nil {
+		return PantryItem{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return PantryItem{}, false, err
 	}
-	return v, inserted == 1, nil
+	return v, false, nil
 }
 func (r *SQLiteRepository) ListPantryItems() ([]PantryItem, error) {
 	rows, e := r.db.Query(`SELECT p.ingredient_id,i.name,p.quantity,p.unit FROM pantry_items p JOIN ingredients i USING(ingredient_id) ORDER BY i.name COLLATE NOCASE`)
