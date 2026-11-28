@@ -60,13 +60,16 @@ func createSchema(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE TABLE IF NOT EXISTS recipes (
   recipe_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL DEFAULT 0,
   name TEXT NOT NULL,
   ingredients TEXT NOT NULL DEFAULT '[]',
   instructions TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS days (
   day_id INTEGER PRIMARY KEY AUTOINCREMENT,
-  date TEXT NOT NULL UNIQUE
+  account_id INTEGER NOT NULL DEFAULT 0,
+  date TEXT NOT NULL,
+  UNIQUE(account_id, date)
 );
 CREATE TABLE IF NOT EXISTS meals (
   meal_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,7 +80,9 @@ CREATE TABLE IF NOT EXISTS meals (
 );
 CREATE TABLE IF NOT EXISTS ingredients (
  ingredient_id INTEGER PRIMARY KEY,
- name TEXT NOT NULL UNIQUE COLLATE NOCASE
+ account_id INTEGER NOT NULL DEFAULT 0,
+ name TEXT NOT NULL,
+ UNIQUE(account_id, name COLLATE NOCASE)
 );
 CREATE TABLE IF NOT EXISTS recipe_ingredients (
  recipe_id INTEGER NOT NULL REFERENCES recipes(recipe_id) ON DELETE CASCADE,
@@ -88,6 +93,7 @@ CREATE TABLE IF NOT EXISTS recipe_ingredients (
 );
 CREATE TABLE IF NOT EXISTS grocery_items (
  grocery_item_id INTEGER PRIMARY KEY,
+ account_id INTEGER NOT NULL DEFAULT 0,
  ingredient_id INTEGER REFERENCES ingredients(ingredient_id),
  name TEXT,
  quantity REAL,
@@ -95,9 +101,11 @@ CREATE TABLE IF NOT EXISTS grocery_items (
  purchased INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS pantry_items (
- ingredient_id INTEGER PRIMARY KEY REFERENCES ingredients(ingredient_id),
+ account_id INTEGER NOT NULL DEFAULT 0,
+ ingredient_id INTEGER NOT NULL REFERENCES ingredients(ingredient_id),
  quantity REAL NOT NULL DEFAULT 0,
- unit TEXT
+ unit TEXT,
+ PRIMARY KEY(account_id, ingredient_id)
 );
 CREATE TABLE IF NOT EXISTS accounts (
   account_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,6 +123,32 @@ CREATE TABLE IF NOT EXISTS account_sessions (
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 	if err != nil {
 		return err
+	}
+	for _, table := range []string{"recipes", "days", "ingredients", "grocery_items", "pantry_items"} {
+		rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+		if err != nil {
+			return err
+		}
+		found := false
+		for rows.Next() {
+			var cid int
+			var name, typ string
+			var notNull, pk int
+			var defaultValue any
+			if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == "account_id" {
+				found = true
+			}
+		}
+		rows.Close()
+		if !found {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN account_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
 	}
 	var migrated int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=1`).Scan(&migrated); err != nil {
@@ -165,7 +199,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 			if name == "" {
 				continue
 			}
-			if _, err := tx.Exec(`INSERT INTO ingredients(name) VALUES (?) ON CONFLICT(name) DO NOTHING`, name); err != nil {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (0,?)`, name); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO recipe_ingredients(recipe_id, ingredient_id) SELECT ?, ingredient_id FROM ingredients WHERE name=?`, recipe.id, name); err != nil {
@@ -291,6 +325,10 @@ func (r *SQLiteRepository) DeleteAccountSession(tokenHash string) error {
 }
 
 func (r *SQLiteRepository) CreateRecipe(recipe Recipe) (Recipe, error) {
+	return r.CreateRecipeForAccount(0, recipe)
+}
+
+func (r *SQLiteRepository) CreateRecipeForAccount(accountID int64, recipe Recipe) (Recipe, error) {
 	if err := recipe.Validate(); err != nil {
 		return Recipe{}, err
 	}
@@ -313,7 +351,7 @@ func (r *SQLiteRepository) CreateRecipe(recipe Recipe) (Recipe, error) {
 		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`INSERT INTO recipes(name, ingredients, instructions) VALUES (?, ?, ?)`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions))
+	result, err := tx.Exec(`INSERT INTO recipes(account_id, name, ingredients, instructions) VALUES (?, ?, ?, ?)`, accountID, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions))
 	if err != nil {
 		return Recipe{}, err
 	}
@@ -322,14 +360,18 @@ func (r *SQLiteRepository) CreateRecipe(recipe Recipe) (Recipe, error) {
 		return Recipe{}, err
 	}
 	recipe.ID = int(id)
-	if err = syncRecipeIngredientsTx(tx, recipe.ID, recipe.Ingredients); err != nil {
+	if err = syncRecipeIngredientsTx(tx, accountID, recipe.ID, recipe.Ingredients); err != nil {
 		return Recipe{}, err
 	}
 	return recipe, tx.Commit()
 }
 
 func (r *SQLiteRepository) ListRecipes() ([]Recipe, error) {
-	rows, err := r.db.Query(`SELECT recipe_id, name, ingredients, instructions FROM recipes ORDER BY recipe_id`)
+	return r.ListRecipesForAccount(0)
+}
+
+func (r *SQLiteRepository) ListRecipesForAccount(accountID int64) ([]Recipe, error) {
+	rows, err := r.db.Query(`SELECT recipe_id, name, ingredients, instructions FROM recipes WHERE account_id=? ORDER BY recipe_id`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +388,11 @@ func (r *SQLiteRepository) ListRecipes() ([]Recipe, error) {
 }
 
 func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
-	recipe, err := scanRecipe(r.db.QueryRow(`SELECT recipe_id, name, ingredients, instructions FROM recipes WHERE recipe_id = ?`, id))
+	return r.GetRecipeForAccount(0, id)
+}
+
+func (r *SQLiteRepository) GetRecipeForAccount(accountID int64, id int) (Recipe, error) {
+	recipe, err := scanRecipe(r.db.QueryRow(`SELECT recipe_id, name, ingredients, instructions FROM recipes WHERE account_id=? AND recipe_id=?`, accountID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Recipe{}, ErrRecipeNotFound
 	}
@@ -354,6 +400,10 @@ func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
 }
 
 func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
+	return r.UpdateRecipeForAccount(0, recipe)
+}
+
+func (r *SQLiteRepository) UpdateRecipeForAccount(accountID int64, recipe Recipe) (Recipe, error) {
 	if err := recipe.Validate(); err != nil {
 		return Recipe{}, err
 	}
@@ -376,7 +426,7 @@ func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
 		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`UPDATE recipes SET name=?, ingredients=?, instructions=? WHERE recipe_id=?`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.ID)
+	result, err := tx.Exec(`UPDATE recipes SET name=?, ingredients=?, instructions=? WHERE account_id=? AND recipe_id=?`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), accountID, recipe.ID)
 	if err != nil {
 		return Recipe{}, err
 	}
@@ -387,7 +437,7 @@ func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
 	if count == 0 {
 		return Recipe{}, ErrRecipeNotFound
 	}
-	if err := syncRecipeIngredientsTx(tx, recipe.ID, recipe.Ingredients); err != nil {
+	if err := syncRecipeIngredientsTx(tx, accountID, recipe.ID, recipe.Ingredients); err != nil {
 		return Recipe{}, err
 	}
 	recipe.Name = strings.TrimSpace(recipe.Name)
@@ -395,7 +445,11 @@ func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
 }
 
 func (r *SQLiteRepository) DeleteRecipe(id int) error {
-	result, err := r.db.Exec(`DELETE FROM recipes WHERE recipe_id=?`, id)
+	return r.DeleteRecipeForAccount(0, id)
+}
+
+func (r *SQLiteRepository) DeleteRecipeForAccount(accountID int64, id int) error {
+	result, err := r.db.Exec(`DELETE FROM recipes WHERE account_id=? AND recipe_id=?`, accountID, id)
 	if err != nil {
 		return err
 	}
@@ -412,6 +466,10 @@ func (r *SQLiteRepository) DeleteRecipe(id int) error {
 // SearchRecipes matches a case-insensitive keyword across the name,
 // ingredients, and instructions fields.
 func (r *SQLiteRepository) SearchRecipes(query string) ([]Recipe, error) {
+	return r.SearchRecipesForAccount(0, query)
+}
+
+func (r *SQLiteRepository) SearchRecipesForAccount(accountID int64, query string) ([]Recipe, error) {
 	keywords := strings.Fields(strings.ToLower(query))
 	if len(keywords) == 0 {
 		return []Recipe{}, nil
@@ -422,7 +480,8 @@ func (r *SQLiteRepository) SearchRecipes(query string) ([]Recipe, error) {
 		conditions[i] = `lower(name || ' ' || ingredients || ' ' || instructions) LIKE ?`
 		args[i] = "%" + keyword + "%"
 	}
-	querySQL := `SELECT recipe_id, name, ingredients, instructions FROM recipes WHERE ` + strings.Join(conditions, " OR ") + ` ORDER BY recipe_id`
+	querySQL := `SELECT recipe_id, name, ingredients, instructions FROM recipes WHERE account_id=? AND (` + strings.Join(conditions, " OR ") + `) ORDER BY recipe_id`
+	args = append([]any{accountID}, args...)
 	rows, err := r.db.Query(querySQL, args...)
 	if err != nil {
 		return nil, err
@@ -440,21 +499,29 @@ func (r *SQLiteRepository) SearchRecipes(query string) ([]Recipe, error) {
 }
 
 func (r *SQLiteRepository) GetOrCreateDay(date string) (Day, error) {
+	return r.GetOrCreateDayForAccount(0, date)
+}
+
+func (r *SQLiteRepository) GetOrCreateDayForAccount(accountID int64, date string) (Day, error) {
 	if err := (Day{Date: date}).Validate(); err != nil {
 		return Day{}, err
 	}
-	_, err := r.db.Exec(`INSERT INTO days(date) VALUES (?) ON CONFLICT(date) DO NOTHING`, date)
+	_, err := r.db.Exec(`INSERT INTO days(account_id,date) VALUES (?,?) ON CONFLICT(account_id,date) DO NOTHING`, accountID, date)
 	if err != nil {
 		return Day{}, err
 	}
 	var day Day
-	err = r.db.QueryRow(`SELECT day_id, date FROM days WHERE date=?`, date).Scan(&day.ID, &day.Date)
+	err = r.db.QueryRow(`SELECT day_id, date FROM days WHERE account_id=? AND date=?`, accountID, date).Scan(&day.ID, &day.Date)
 	return day, err
 }
 
 func (r *SQLiteRepository) GetDay(date string) (Day, error) {
+	return r.GetDayForAccount(0, date)
+}
+
+func (r *SQLiteRepository) GetDayForAccount(accountID int64, date string) (Day, error) {
 	var day Day
-	err := r.db.QueryRow(`SELECT day_id, date FROM days WHERE date=?`, date).Scan(&day.ID, &day.Date)
+	err := r.db.QueryRow(`SELECT day_id, date FROM days WHERE account_id=? AND date=?`, accountID, date).Scan(&day.ID, &day.Date)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Day{}, ErrDayNotFound
 	}
@@ -462,21 +529,33 @@ func (r *SQLiteRepository) GetDay(date string) (Day, error) {
 }
 
 func (r *SQLiteRepository) AssignMeal(dayID, recipeID int, mealType MealType) (Meal, error) {
+	return r.AssignMealForAccount(0, dayID, recipeID, mealType)
+}
+
+func (r *SQLiteRepository) AssignMealForAccount(accountID int64, dayID, recipeID int, mealType MealType) (Meal, error) {
 	meal := Meal{DayID: dayID, RecipeID: recipeID, MealType: mealType}
 	if err := meal.Validate(); err != nil {
 		return Meal{}, err
 	}
-	if _, err := r.GetRecipe(recipeID); err != nil {
+	var ownedDay int
+	if err := r.db.QueryRow(`SELECT day_id FROM days WHERE account_id=? AND day_id=?`, accountID, dayID).Scan(&ownedDay); err != nil {
+		return Meal{}, ErrDayNotFound
+	}
+	if _, err := r.GetRecipeForAccount(accountID, recipeID); err != nil {
 		return Meal{}, err
 	}
 	_, err := r.db.Exec(`INSERT INTO meals(day_id, recipe_id, meal_type) VALUES (?, ?, ?) ON CONFLICT(day_id, meal_type) DO UPDATE SET recipe_id=excluded.recipe_id`, dayID, recipeID, string(mealType))
 	if err != nil {
 		return Meal{}, err
 	}
-	return r.GetMeal(dayID, mealType)
+	return r.GetMealForAccount(accountID, dayID, mealType)
 }
 
 func (r *SQLiteRepository) GetMeal(dayID int, mealType MealType) (Meal, error) {
+	return r.GetMealForAccount(0, dayID, mealType)
+}
+
+func (r *SQLiteRepository) GetMealForAccount(accountID int64, dayID int, mealType MealType) (Meal, error) {
 	var meal Meal
 	err := r.db.QueryRow(`SELECT meal_id, day_id, recipe_id, meal_type FROM meals WHERE day_id=? AND meal_type=?`, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -485,11 +564,15 @@ func (r *SQLiteRepository) GetMeal(dayID int, mealType MealType) (Meal, error) {
 	if err != nil {
 		return Meal{}, err
 	}
-	meal.Recipe, err = r.GetRecipe(meal.RecipeID)
+	meal.Recipe, err = r.GetRecipeForAccount(accountID, meal.RecipeID)
 	return meal, err
 }
 
 func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
+	return r.ListMealsForAccount(0, dayID)
+}
+
+func (r *SQLiteRepository) ListMealsForAccount(accountID int64, dayID int) ([]Meal, error) {
 	rows, err := r.db.Query(`SELECT meal_id, day_id, recipe_id, meal_type FROM meals WHERE day_id=? ORDER BY CASE meal_type WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 ELSE 3 END`, dayID)
 	if err != nil {
 		return nil, err
@@ -511,7 +594,7 @@ func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
 		return nil, err
 	}
 	for i := range result {
-		result[i].Recipe, err = r.GetRecipe(result[i].RecipeID)
+		result[i].Recipe, err = r.GetRecipeForAccount(accountID, result[i].RecipeID)
 		if err != nil {
 			return nil, err
 		}
