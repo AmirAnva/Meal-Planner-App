@@ -30,6 +30,7 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 	mux.HandleFunc("GET /api/ingredients", api.listIngredients)
 	mux.HandleFunc("POST /api/ingredients", api.createIngredient)
 	mux.HandleFunc("PUT /api/recipes/{id}/ingredients", api.setRecipeIngredients)
+	mux.HandleFunc("GET /api/recipes/{id}/ingredients", api.getRecipeIngredients)
 	mux.HandleFunc("GET /api/pantry-items", api.listPantryItems)
 	mux.HandleFunc("PUT /api/pantry-items", api.savePantryItem)
 	mux.HandleFunc("GET /api/grocery-list", api.listGroceryItems)
@@ -37,6 +38,7 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 	mux.HandleFunc("PUT /api/grocery-list/{id}", api.updateGroceryItem)
 	mux.HandleFunc("DELETE /api/grocery-list/{id}", api.deleteGroceryItem)
 	mux.HandleFunc("POST /api/grocery-list/generate", api.generateGroceryList)
+	mux.HandleFunc("POST /api/grocery-list/{id}/transfer", api.transferGrocery)
 	mux.HandleFunc("GET /api/calendar", api.getCalendar)
 	mux.HandleFunc("POST /api/calendar/meals", api.assignCalendarMeal)
 	mux.HandleFunc("DELETE /api/calendar/meals", api.removeCalendarMeal)
@@ -44,6 +46,7 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 }
 
 func (api *API) getCalendar(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	start := time.Now().Format("2006-01-02")
 	if value := r.URL.Query().Get("start"); value != "" {
 		if _, err := time.Parse("2006-01-02", value); err != nil {
@@ -67,14 +70,14 @@ func (api *API) getCalendar(w http.ResponseWriter, r *http.Request) {
 	for offset := 0; offset < daysCount; offset++ {
 		date := startDate.AddDate(0, 0, offset).Format("2006-01-02")
 		day := Day{Date: date, Meals: []Meal{}}
-		existingDay, err := api.store.GetDay(date)
+		existingDay, err := api.store.GetDayForAccount(accountID, date)
 		if err != nil && !errors.Is(err, ErrDayNotFound) {
 			writeError(w, http.StatusInternalServerError, "could not load calendar")
 			return
 		}
 		if err == nil {
 			day = existingDay
-			day.Meals, err = api.store.ListMeals(day.ID)
+			day.Meals, err = api.store.ListMealsForAccount(accountID, day.ID)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "could not load calendar")
 				return
@@ -92,6 +95,7 @@ type calendarMealRequest struct {
 }
 
 func (api *API) assignCalendarMeal(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var request calendarMealRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -107,12 +111,12 @@ func (api *API) assignCalendarMeal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "recipe_id and meal_type are required")
 		return
 	}
-	day, err := api.store.GetOrCreateDay(request.Date)
+	day, err := api.store.GetOrCreateDayForAccount(accountID, request.Date)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save calendar")
 		return
 	}
-	meal, err := api.store.AssignMeal(day.ID, request.RecipeID, request.MealType)
+	meal, err := api.store.AssignMealForAccount(accountID, day.ID, request.RecipeID, request.MealType)
 	if err != nil {
 		if errors.Is(err, ErrRecipeNotFound) {
 			writeError(w, http.StatusBadRequest, "recipe not found")
@@ -125,13 +129,14 @@ func (api *API) assignCalendarMeal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) removeCalendarMeal(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	date := r.URL.Query().Get("date")
 	mealType := MealType(r.URL.Query().Get("meal_type"))
 	if _, err := time.Parse("2006-01-02", date); err != nil || !mealType.Valid() {
 		writeError(w, http.StatusBadRequest, "date and meal_type are required")
 		return
 	}
-	day, err := api.store.GetDay(date)
+	day, err := api.store.GetDayForAccount(accountID, date)
 	if errors.Is(err, ErrDayNotFound) {
 		writeError(w, http.StatusNotFound, "calendar day not found")
 		return
@@ -140,7 +145,7 @@ func (api *API) removeCalendarMeal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load calendar")
 		return
 	}
-	if err := api.store.RemoveMeal(day.ID, mealType); err != nil {
+	if err := api.store.RemoveMealForAccount(accountID, day.ID, mealType); err != nil {
 		if errors.Is(err, ErrMealNotFound) {
 			writeError(w, http.StatusNotFound, "meal not found")
 			return
@@ -154,6 +159,7 @@ func (api *API) removeCalendarMeal(w http.ResponseWriter, r *http.Request) {
 // updateRecipe retains the recipe edit flow introduced on main while delegating
 // validation and persistence to the model and SQLite repository.
 func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
@@ -167,7 +173,15 @@ func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recipe.ID = id
-	updated, err := api.store.UpdateRecipe(recipe)
+	if err := recipe.Validate(); err != nil {
+		if errors.Is(err, ErrRecipeNameRequired) {
+			writeError(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := api.store.UpdateRecipeForAccount(accountID, recipe)
 	if err != nil {
 		if errors.Is(err, ErrRecipeNameRequired) {
 			writeError(w, http.StatusBadRequest, "name is required")
@@ -183,8 +197,9 @@ func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (api *API) listRecipes(w http.ResponseWriter, _ *http.Request) {
-	recipes, err := api.store.ListRecipes()
+func (api *API) listRecipes(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
+	recipes, err := api.store.ListRecipesForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load recipes")
 		return
@@ -194,7 +209,8 @@ func (api *API) listRecipes(w http.ResponseWriter, _ *http.Request) {
 
 func (api *API) searchRecipes(w http.ResponseWriter, r *http.Request) {
 	query := strings.Join(r.URL.Query()["q"], " ")
-	recipes, err := api.store.SearchRecipes(query)
+	accountID := api.optionalAccountID(r)
+	recipes, err := api.store.SearchRecipesForAccount(accountID, query)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not search recipes")
 		return
@@ -203,6 +219,7 @@ func (api *API) searchRecipes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) createRecipe(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var recipe Recipe
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -211,10 +228,14 @@ func (api *API) createRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := recipe.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, "name is required")
+		if errors.Is(err, ErrRecipeNameRequired) {
+			writeError(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	created, err := api.store.CreateRecipe(recipe)
+	created, err := api.store.CreateRecipeForAccount(accountID, recipe)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save recipe")
 		return
@@ -224,12 +245,13 @@ func (api *API) createRecipe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) deleteRecipe(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
 		return
 	}
-	if err := api.store.DeleteRecipe(id); err != nil {
+	if err := api.store.DeleteRecipeForAccount(accountID, id); err != nil {
 		if errors.Is(err, ErrRecipeNotFound) {
 			writeError(w, http.StatusNotFound, "recipe not found")
 			return
