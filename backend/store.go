@@ -8,14 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 var (
-	ErrRecipeNotFound = errors.New("recipe not found")
-	ErrDayNotFound    = errors.New("day not found")
-	ErrMealNotFound   = errors.New("meal not found")
+	ErrRecipeNotFound  = errors.New("recipe not found")
+	ErrDayNotFound     = errors.New("day not found")
+	ErrMealNotFound    = errors.New("meal not found")
+	ErrAccountNotFound = errors.New("account not found")
+	ErrAccountExists   = errors.New("account already exists")
+	ErrSessionNotFound = errors.New("session not found")
 )
 
 // SQLiteRepository owns the database connection and all SQL persistence.
@@ -56,13 +60,19 @@ func createSchema(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE TABLE IF NOT EXISTS recipes (
   recipe_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL DEFAULT 0,
   name TEXT NOT NULL,
   ingredients TEXT NOT NULL DEFAULT '[]',
-  instructions TEXT NOT NULL DEFAULT '[]'
+  instructions TEXT NOT NULL DEFAULT '[]',
+  category TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  dietary TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS days (
   day_id INTEGER PRIMARY KEY AUTOINCREMENT,
-  date TEXT NOT NULL UNIQUE
+  account_id INTEGER NOT NULL DEFAULT 0,
+  date TEXT NOT NULL,
+  UNIQUE(account_id, date)
 );
 CREATE TABLE IF NOT EXISTS meals (
   meal_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,7 +83,9 @@ CREATE TABLE IF NOT EXISTS meals (
 );
 CREATE TABLE IF NOT EXISTS ingredients (
  ingredient_id INTEGER PRIMARY KEY,
- name TEXT NOT NULL UNIQUE COLLATE NOCASE
+ account_id INTEGER NOT NULL DEFAULT 0,
+ name TEXT NOT NULL,
+ UNIQUE(account_id, name COLLATE NOCASE)
 );
 CREATE TABLE IF NOT EXISTS recipe_ingredients (
  recipe_id INTEGER NOT NULL REFERENCES recipes(recipe_id) ON DELETE CASCADE,
@@ -84,6 +96,7 @@ CREATE TABLE IF NOT EXISTS recipe_ingredients (
 );
 CREATE TABLE IF NOT EXISTS grocery_items (
  grocery_item_id INTEGER PRIMARY KEY,
+ account_id INTEGER NOT NULL DEFAULT 0,
  ingredient_id INTEGER REFERENCES ingredients(ingredient_id),
  name TEXT,
  quantity REAL,
@@ -91,19 +104,54 @@ CREATE TABLE IF NOT EXISTS grocery_items (
  purchased INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS pantry_items (
- ingredient_id INTEGER PRIMARY KEY REFERENCES ingredients(ingredient_id),
+ account_id INTEGER NOT NULL DEFAULT 0,
+ ingredient_id INTEGER NOT NULL REFERENCES ingredients(ingredient_id),
  quantity REAL NOT NULL DEFAULT 0,
- unit TEXT
+ unit TEXT,
+ PRIMARY KEY(account_id, ingredient_id)
+);
+CREATE TABLE IF NOT EXISTS accounts (
+  account_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  dietary_preferences TEXT NOT NULL DEFAULT '[]',
+  dietary_restrictions TEXT NOT NULL DEFAULT '[]',
+  typical_servings INTEGER NOT NULL CHECK (typical_servings BETWEEN 1 AND 20)
+);
+CREATE TABLE IF NOT EXISTS account_sessions (
+  token_hash TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 	if err != nil {
 		return err
 	}
-	if err := migrateLegacyPantryTable(db); err != nil {
-		return err
-	}
-	if err := migratePantryQuantityColumns(db); err != nil {
-		return err
+	for _, table := range []string{"recipes", "days", "ingredients", "grocery_items", "pantry_items"} {
+		rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+		if err != nil {
+			return err
+		}
+		found := false
+		for rows.Next() {
+			var cid int
+			var name, typ string
+			var notNull, pk int
+			var defaultValue any
+			if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == "account_id" {
+				found = true
+			}
+		}
+		rows.Close()
+		if !found {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN account_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
 	}
 	for _, column := range []string{"category", "tags", "dietary"} {
 		var found int
@@ -116,61 +164,16 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 			}
 		}
 	}
-	var migrated int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=1`).Scan(&migrated); err != nil {
+	if err := migrateLegacyPantryTable(db); err != nil {
 		return err
 	}
-	if migrated == 0 {
-		// Legacy recipe JSON is imported once. After this migration,
-		// recipe_ingredients is authoritative and recipes.ingredients is maintained
-		// as a compatibility view.
-		rows, err := db.Query(`SELECT recipe_id, ingredients FROM recipes`)
-		if err != nil {
-			return err
-		}
-		type legacyRecipe struct {
-			id    int
-			names []string
-		}
-		var legacy []legacyRecipe
-		for rows.Next() {
-			var item legacyRecipe
-			var raw string
-			if err := rows.Scan(&item.id, &raw); err != nil {
-				rows.Close()
-				return err
-			}
-			if err := json.Unmarshal([]byte(raw), &item.names); err != nil {
-				rows.Close()
-				return fmt.Errorf("decode legacy recipe ingredients: %w", err)
-			}
-			legacy = append(legacy, item)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		tx, err := db.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		for _, recipe := range legacy {
-			if err := importRecipeIngredientsTx(tx, recipe.id, recipe.names); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations(version) VALUES(1)`); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
+	if err := migratePantryQuantityColumns(db); err != nil {
+		return err
 	}
-	if err := migrateLegacyRecipeIngredientQuantities(db); err != nil {
+	if err := migrateAccountScopedConstraints(db); err != nil {
+		return err
+	}
+	if err := migrateLegacyRecipeIngredients(db); err != nil {
 		return err
 	}
 	return migrateRecipeMetadata(db)
@@ -206,15 +209,16 @@ ALTER TABLE recipes ADD COLUMN difficulty TEXT NOT NULL DEFAULT '' CHECK (
 	return tx.Commit()
 }
 
-func migrateLegacyRecipeIngredientQuantities(db *sql.DB) error {
+func migrateLegacyRecipeIngredients(db *sql.DB) error {
 	var migrated int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=2`).Scan(&migrated); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=1`).Scan(&migrated); err != nil {
 		return err
 	}
 	if migrated != 0 {
 		return nil
 	}
-
+	// Legacy recipe JSON is imported once. After this migration, recipe_ingredients
+	// is authoritative and recipes.ingredients is maintained as a compatibility view.
 	rows, err := db.Query(`SELECT recipe_id, ingredients FROM recipes`)
 	if err != nil {
 		return err
@@ -223,19 +227,19 @@ func migrateLegacyRecipeIngredientQuantities(db *sql.DB) error {
 		id    int
 		names []string
 	}
-	var recipes []legacyRecipe
+	var legacy []legacyRecipe
 	for rows.Next() {
-		var recipe legacyRecipe
+		var item legacyRecipe
 		var raw string
-		if err := rows.Scan(&recipe.id, &raw); err != nil {
+		if err := rows.Scan(&item.id, &raw); err != nil {
 			rows.Close()
 			return err
 		}
-		if err := json.Unmarshal([]byte(raw), &recipe.names); err != nil {
+		if err := json.Unmarshal([]byte(raw), &item.names); err != nil {
 			rows.Close()
 			return fmt.Errorf("decode legacy recipe ingredients: %w", err)
 		}
-		recipes = append(recipes, recipe)
+		legacy = append(legacy, item)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -244,61 +248,115 @@ func migrateLegacyRecipeIngredientQuantities(db *sql.DB) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, recipe := range recipes {
-		legacyNames := make(map[string]bool, len(recipe.names))
-		for _, name := range recipe.names {
-			legacyNames[strings.ToLower(strings.TrimSpace(name))] = true
-		}
-
-		associations, err := tx.Query(`SELECT i.name, ri.quantity, ri.unit
-FROM recipe_ingredients ri JOIN ingredients i USING(ingredient_id)
-WHERE ri.recipe_id=?`, recipe.id)
-		if err != nil {
+	for _, recipe := range legacy {
+		var existing int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM recipe_ingredients WHERE recipe_id=?`, recipe.id).Scan(&existing); err != nil {
 			return err
 		}
-		hasAssociations := false
-		onlyLegacyNames := true
-		hasStructuredQuantity := false
-		for associations.Next() {
-			var name string
-			var quantity sql.NullFloat64
-			var unit sql.NullString
-			if err := associations.Scan(&name, &quantity, &unit); err != nil {
-				associations.Close()
-				return err
-			}
-			hasAssociations = true
-			if quantity.Valid || unit.Valid {
-				hasStructuredQuantity = true
-			}
-			if !legacyNames[strings.ToLower(strings.TrimSpace(name))] {
-				onlyLegacyNames = false
-			}
-		}
-		if err := associations.Err(); err != nil {
-			associations.Close()
-			return err
-		}
-		if err := associations.Close(); err != nil {
-			return err
-		}
-
-		if hasAssociations && onlyLegacyNames && !hasStructuredQuantity {
-			if err := syncRecipeIngredientsTx(tx, recipe.id, recipe.names); err != nil {
+		if existing == 0 {
+			if err := syncRecipeIngredientsTx(tx, 0, recipe.id, recipe.names); err != nil {
 				return err
 			}
 		}
 	}
-	if _, err := tx.Exec(`INSERT INTO schema_migrations(version) VALUES(2)`); err != nil {
+	if _, err := tx.Exec(`INSERT INTO schema_migrations(version) VALUES(1)`); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func migrateAccountScopedConstraints(db *sql.DB) error {
+	// Older databases used version 2 for either ingredient quantities or
+	// account constraints. Version 4 records that the account rebuild ran.
+	var migrated int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=4`).Scan(&migrated); err != nil {
+		return err
+	}
+	if migrated != 0 {
+		return nil
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+		return err
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		if _, enableErr := db.Exec(`PRAGMA foreign_keys=ON`); enableErr != nil {
+			return fmt.Errorf("begin account-scoping migration: %v; re-enable SQLite foreign keys: %w", err, enableErr)
+		}
+		return err
+	}
+	migrationErr := func() error {
+		defer tx.Rollback()
+		statements := []string{
+			`CREATE TABLE days_rebuild (
+				day_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				account_id INTEGER NOT NULL DEFAULT 0,
+				date TEXT NOT NULL,
+				UNIQUE(account_id, date)
+			)`,
+			`INSERT INTO days_rebuild(day_id, account_id, date) SELECT day_id, account_id, date FROM days`,
+			`DROP TABLE days`,
+			`ALTER TABLE days_rebuild RENAME TO days`,
+			`CREATE TABLE ingredients_rebuild (
+				ingredient_id INTEGER PRIMARY KEY,
+				account_id INTEGER NOT NULL DEFAULT 0,
+				name TEXT NOT NULL,
+				UNIQUE(account_id, name COLLATE NOCASE)
+			)`,
+			`INSERT INTO ingredients_rebuild(ingredient_id, account_id, name) SELECT ingredient_id, account_id, name FROM ingredients`,
+			`DROP TABLE ingredients`,
+			`ALTER TABLE ingredients_rebuild RENAME TO ingredients`,
+			`CREATE TABLE pantry_items_rebuild (
+				account_id INTEGER NOT NULL DEFAULT 0,
+				ingredient_id INTEGER NOT NULL REFERENCES ingredients(ingredient_id),
+				quantity REAL NOT NULL DEFAULT 0,
+				unit TEXT,
+				PRIMARY KEY(account_id, ingredient_id)
+			)`,
+			`INSERT INTO pantry_items_rebuild(account_id, ingredient_id, quantity, unit) SELECT account_id, ingredient_id, quantity, unit FROM pantry_items`,
+			`DROP TABLE pantry_items`,
+			`ALTER TABLE pantry_items_rebuild RENAME TO pantry_items`,
+			`INSERT INTO schema_migrations(version) VALUES(4)`,
+		}
+		for _, statement := range statements {
+			if _, err := tx.Exec(statement); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}()
+	_, enableErr := db.Exec(`PRAGMA foreign_keys=ON`)
+	if migrationErr != nil {
+		if enableErr != nil {
+			return fmt.Errorf("account-scoping migration: %v; re-enable SQLite foreign keys: %w", migrationErr, enableErr)
+		}
+		return migrationErr
+	}
+	if enableErr != nil {
+		return enableErr
+	}
+	rows, err := db.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		var table string
+		var rowID sql.NullInt64
+		var parent string
+		var foreignKeyID int
+		if err := rows.Scan(&table, &rowID, &parent, &foreignKeyID); err != nil {
+			return err
+		}
+		return fmt.Errorf("foreign key violation after account-scoping migration in %s", table)
+	}
+	return rows.Err()
 }
 
 func migrateLegacyPantryTable(db *sql.DB) error {
@@ -324,20 +382,17 @@ func migrateLegacyPantryTable(db *sql.DB) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if columns["ingredient_id"] {
+	if columns["ingredient_id"] || !columns["ingredient"] {
 		return nil
 	}
-	if !columns["ingredient"] {
-		return errors.New("legacy pantry table has no ingredient column")
-	}
 
-	legacyQuery := `SELECT ingredient, 0, NULL FROM pantry_items`
+	query := `SELECT ingredient, 0, NULL FROM pantry_items`
 	if columns["quantity"] && columns["unit"] {
-		legacyQuery = `SELECT ingredient, quantity, unit FROM pantry_items`
+		query = `SELECT ingredient, quantity, unit FROM pantry_items`
 	} else if columns["quantity"] {
-		legacyQuery = `SELECT ingredient, quantity, NULL FROM pantry_items`
+		query = `SELECT ingredient, quantity, NULL FROM pantry_items`
 	}
-	legacyRows, err := db.Query(legacyQuery)
+	legacyRows, err := db.Query(query)
 	if err != nil {
 		return err
 	}
@@ -372,10 +427,12 @@ func migrateLegacyPantryTable(db *sql.DB) error {
 		return err
 	}
 	if _, err := tx.Exec(`CREATE TABLE pantry_items (
-  ingredient_id INTEGER PRIMARY KEY REFERENCES ingredients(ingredient_id),
-  quantity REAL NOT NULL DEFAULT 0,
-  unit TEXT
-)`); err != nil {
+		account_id INTEGER NOT NULL DEFAULT 0,
+		ingredient_id INTEGER NOT NULL REFERENCES ingredients(ingredient_id),
+		quantity REAL NOT NULL DEFAULT 0,
+		unit TEXT,
+		PRIMARY KEY(account_id, ingredient_id)
+	)`); err != nil {
 		return err
 	}
 	for _, item := range stock {
@@ -383,11 +440,12 @@ func migrateLegacyPantryTable(db *sql.DB) error {
 		if name == "" {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO ingredients(name) VALUES (?) ON CONFLICT(name) DO NOTHING`, name); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (0,?)`, name); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO pantry_items(ingredient_id,quantity,unit)
- SELECT ingredient_id,?,? FROM ingredients WHERE name=?`, item.quantity, item.unit, name); err != nil {
+		if _, err := tx.Exec(`INSERT INTO pantry_items(account_id,ingredient_id,quantity,unit)
+			SELECT 0,ingredient_id,?,? FROM ingredients WHERE account_id=0 AND name=? COLLATE NOCASE`,
+			item.quantity, item.unit, name); err != nil {
 			return err
 		}
 	}
@@ -420,9 +478,6 @@ func migratePantryQuantityColumns(db *sql.DB) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if !columns["ingredient_id"] {
-		return errors.New("pantry table migration did not produce ingredient_id")
-	}
 	if !columns["quantity"] {
 		if _, err := db.Exec(`ALTER TABLE pantry_items ADD COLUMN quantity REAL NOT NULL DEFAULT 0`); err != nil {
 			return err
@@ -438,7 +493,120 @@ func migratePantryQuantityColumns(db *sql.DB) error {
 
 func (r *SQLiteRepository) Close() error { return r.db.Close() }
 
+func (r *SQLiteRepository) CreateAccount(account Account, passwordHash string) (Account, error) {
+	preferences, err := json.Marshal(account.DietaryPreferences)
+	if err != nil {
+		return Account{}, err
+	}
+	restrictions, err := json.Marshal(account.DietaryRestrictions)
+	if err != nil {
+		return Account{}, err
+	}
+	result, err := r.db.Exec(`INSERT INTO accounts(name, password_hash, dietary_preferences, dietary_restrictions, typical_servings) VALUES (?, ?, ?, ?, ?)`,
+		account.Name, passwordHash, string(preferences), string(restrictions), account.TypicalServings)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique constraint failed: accounts.name") {
+			return Account{}, ErrAccountExists
+		}
+		return Account{}, err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return Account{}, err
+	}
+	account.ID = id
+	return account, nil
+}
+
+func (r *SQLiteRepository) GetAccount(id int64) (Account, error) {
+	account, _, err := scanAccount(r.db.QueryRow(`SELECT account_id, name, dietary_preferences, dietary_restrictions, typical_servings, password_hash FROM accounts WHERE account_id=?`, id))
+	return account, err
+}
+
+func (r *SQLiteRepository) GetAccountByName(name string) (Account, string, error) {
+	account, passwordHash, err := scanAccount(r.db.QueryRow(`SELECT account_id, name, dietary_preferences, dietary_restrictions, typical_servings, password_hash FROM accounts WHERE name=? COLLATE NOCASE`, name))
+	return account, passwordHash, err
+}
+
+func (r *SQLiteRepository) UpdateAccount(account Account, passwordHash string) (Account, error) {
+	preferences, err := json.Marshal(account.DietaryPreferences)
+	if err != nil {
+		return Account{}, err
+	}
+	restrictions, err := json.Marshal(account.DietaryRestrictions)
+	if err != nil {
+		return Account{}, err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return Account{}, err
+	}
+	defer tx.Rollback()
+
+	var duplicate int64
+	err = tx.QueryRow(`SELECT account_id FROM accounts WHERE name=? COLLATE NOCASE AND account_id<>?`, account.Name, account.ID).Scan(&duplicate)
+	if err == nil {
+		return Account{}, ErrAccountExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Account{}, err
+	}
+
+	query := `UPDATE accounts SET name=?, dietary_preferences=?, dietary_restrictions=?, typical_servings=?`
+	args := []any{account.Name, string(preferences), string(restrictions), account.TypicalServings}
+	if passwordHash != "" {
+		query += `, password_hash=?`
+		args = append(args, passwordHash)
+	}
+	query += ` WHERE account_id=?`
+	args = append(args, account.ID)
+	result, err := tx.Exec(query, args...)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique constraint failed: accounts.name") {
+			return Account{}, ErrAccountExists
+		}
+		return Account{}, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return Account{}, err
+	}
+	if count == 0 {
+		return Account{}, ErrAccountNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return Account{}, err
+	}
+	return account, nil
+}
+
+func (r *SQLiteRepository) CreateAccountSession(accountID int64, tokenHash string, expiresAt int64) error {
+	if _, err := r.db.Exec(`DELETE FROM account_sessions WHERE expires_at<=?`, time.Now().Unix()); err != nil {
+		return err
+	}
+	_, err := r.db.Exec(`INSERT INTO account_sessions(token_hash, account_id, expires_at) VALUES (?, ?, ?)`, tokenHash, accountID, expiresAt)
+	return err
+}
+
+func (r *SQLiteRepository) GetAccountIDBySession(tokenHash string) (int64, error) {
+	var accountID int64
+	err := r.db.QueryRow(`SELECT account_id FROM account_sessions WHERE token_hash=? AND expires_at>?`, tokenHash, time.Now().Unix()).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrSessionNotFound
+	}
+	return accountID, err
+}
+
+func (r *SQLiteRepository) DeleteAccountSession(tokenHash string) error {
+	_, err := r.db.Exec(`DELETE FROM account_sessions WHERE token_hash=?`, tokenHash)
+	return err
+}
+
 func (r *SQLiteRepository) CreateRecipe(recipe Recipe) (Recipe, error) {
+	return r.CreateRecipeForAccount(0, recipe)
+}
+
+func (r *SQLiteRepository) CreateRecipeForAccount(accountID int64, recipe Recipe) (Recipe, error) {
 	if err := recipe.Validate(); err != nil {
 		return Recipe{}, err
 	}
@@ -462,7 +630,7 @@ func (r *SQLiteRepository) CreateRecipe(recipe Recipe) (Recipe, error) {
 		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`INSERT INTO recipes(name, ingredients, instructions, category, tags, dietary, description, prep_time_minutes, difficulty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, recipe.Description, recipe.PrepTimeMinutes, recipe.Difficulty)
+	result, err := tx.Exec(`INSERT INTO recipes(account_id, name, ingredients, instructions, category, tags, dietary, description, prep_time_minutes, difficulty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, accountID, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, recipe.Description, recipe.PrepTimeMinutes, recipe.Difficulty)
 	if err != nil {
 		return Recipe{}, err
 	}
@@ -471,7 +639,7 @@ func (r *SQLiteRepository) CreateRecipe(recipe Recipe) (Recipe, error) {
 		return Recipe{}, err
 	}
 	recipe.ID = int(id)
-	if err = syncRecipeInputTx(tx, recipe); err != nil {
+	if err = syncRecipeInputTx(tx, accountID, recipe); err != nil {
 		return Recipe{}, err
 	}
 	return recipe, tx.Commit()
@@ -481,15 +649,27 @@ const recipeSelect = `SELECT recipe_id, name, ingredients, instructions, categor
 description, prep_time_minutes, difficulty FROM recipes`
 
 func (r *SQLiteRepository) ListRecipes() ([]Recipe, error) {
-	return r.FilterRecipes(RecipeFilter{})
+	return r.ListRecipesForAccount(0)
+}
+
+func (r *SQLiteRepository) ListRecipesForAccount(accountID int64) ([]Recipe, error) {
+	return r.FilterRecipesForAccount(accountID, RecipeFilter{})
 }
 
 func (r *SQLiteRepository) FilterRecipes(filter RecipeFilter) ([]Recipe, error) {
-	return r.queryRecipes(nil, filter)
+	return r.FilterRecipesForAccount(0, filter)
+}
+
+func (r *SQLiteRepository) FilterRecipesForAccount(accountID int64, filter RecipeFilter) ([]Recipe, error) {
+	return r.queryRecipes(accountID, nil, filter)
 }
 
 func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
-	recipe, err := scanRecipe(r.db.QueryRow(recipeSelect+` WHERE recipe_id = ?`, id))
+	return r.GetRecipeForAccount(0, id)
+}
+
+func (r *SQLiteRepository) GetRecipeForAccount(accountID int64, id int) (Recipe, error) {
+	recipe, err := scanRecipe(r.db.QueryRow(recipeSelect+` WHERE account_id=? AND recipe_id=?`, accountID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Recipe{}, ErrRecipeNotFound
 	}
@@ -497,6 +677,10 @@ func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
 }
 
 func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
+	return r.UpdateRecipeForAccount(0, recipe)
+}
+
+func (r *SQLiteRepository) UpdateRecipeForAccount(accountID int64, recipe Recipe) (Recipe, error) {
 	if err := recipe.Validate(); err != nil {
 		return Recipe{}, err
 	}
@@ -520,7 +704,7 @@ func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
 		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`UPDATE recipes SET name=?, ingredients=?, instructions=?, category=?, tags=?, dietary=?, description=?, prep_time_minutes=?, difficulty=? WHERE recipe_id=?`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, recipe.Description, recipe.PrepTimeMinutes, recipe.Difficulty, recipe.ID)
+	result, err := tx.Exec(`UPDATE recipes SET name=?, ingredients=?, instructions=?, category=?, tags=?, dietary=?, description=?, prep_time_minutes=?, difficulty=? WHERE account_id=? AND recipe_id=?`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, recipe.Description, recipe.PrepTimeMinutes, recipe.Difficulty, accountID, recipe.ID)
 	if err != nil {
 		return Recipe{}, err
 	}
@@ -531,7 +715,7 @@ func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
 	if count == 0 {
 		return Recipe{}, ErrRecipeNotFound
 	}
-	if err := syncRecipeInputTx(tx, recipe); err != nil {
+	if err := syncRecipeInputTx(tx, accountID, recipe); err != nil {
 		return Recipe{}, err
 	}
 	recipe.Name = strings.TrimSpace(recipe.Name)
@@ -539,7 +723,11 @@ func (r *SQLiteRepository) UpdateRecipe(recipe Recipe) (Recipe, error) {
 }
 
 func (r *SQLiteRepository) DeleteRecipe(id int) error {
-	result, err := r.db.Exec(`DELETE FROM recipes WHERE recipe_id=?`, id)
+	return r.DeleteRecipeForAccount(0, id)
+}
+
+func (r *SQLiteRepository) DeleteRecipeForAccount(accountID int64, id int) error {
+	result, err := r.db.Exec(`DELETE FROM recipes WHERE account_id=? AND recipe_id=?`, accountID, id)
 	if err != nil {
 		return err
 	}
@@ -556,27 +744,35 @@ func (r *SQLiteRepository) DeleteRecipe(id int) error {
 // SearchRecipes matches a case-insensitive keyword across the name,
 // ingredients, and instructions fields.
 func (r *SQLiteRepository) SearchRecipes(query string) ([]Recipe, error) {
-	return r.SearchRecipesWithFilter(query, RecipeFilter{})
+	return r.SearchRecipesForAccount(0, query)
+}
+
+func (r *SQLiteRepository) SearchRecipesForAccount(accountID int64, query string) ([]Recipe, error) {
+	return r.SearchRecipesWithFilterForAccount(accountID, query, RecipeFilter{})
 }
 
 func (r *SQLiteRepository) SearchRecipesWithFilter(query string, filter RecipeFilter) ([]Recipe, error) {
+	return r.SearchRecipesWithFilterForAccount(0, query, filter)
+}
+
+func (r *SQLiteRepository) SearchRecipesWithFilterForAccount(accountID int64, query string, filter RecipeFilter) ([]Recipe, error) {
 	keywords := strings.Fields(strings.ToLower(query))
 	if len(keywords) == 0 && filter == (RecipeFilter{}) {
 		return []Recipe{}, nil
 	}
-	return r.queryRecipes(keywords, filter)
+	return r.queryRecipes(accountID, keywords, filter)
 }
 
-func (r *SQLiteRepository) queryRecipes(keywords []string, filter RecipeFilter) ([]Recipe, error) {
+func (r *SQLiteRepository) queryRecipes(accountID int64, keywords []string, filter RecipeFilter) ([]Recipe, error) {
 	if err := filter.Validate(); err != nil {
 		return nil, err
 	}
-	var conditions []string
-	var args []any
+	conditions := []string{"account_id=?"}
+	args := []any{accountID}
 	if len(keywords) > 0 {
 		matches := make([]string, len(keywords))
 		for i, keyword := range keywords {
-			matches[i] = `lower(name || ' ' || ingredients || ' ' || instructions) LIKE ?`
+			matches[i] = `lower(name || ' ' || ingredients || ' ' || instructions || ' ' || category || ' ' || tags || ' ' || dietary) LIKE ?`
 			args = append(args, "%"+keyword+"%")
 		}
 		conditions = append(conditions, "("+strings.Join(matches, " OR ")+")")
@@ -593,10 +789,7 @@ func (r *SQLiteRepository) queryRecipes(keywords []string, filter RecipeFilter) 
 		conditions = append(conditions, "difficulty = ?")
 		args = append(args, filter.Difficulty)
 	}
-	query := recipeSelect
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
+	query := recipeSelect + " WHERE " + strings.Join(conditions, " AND ")
 	rows, err := r.db.Query(query+" ORDER BY recipe_id", args...)
 	if err != nil {
 		return nil, err
@@ -614,21 +807,29 @@ func (r *SQLiteRepository) queryRecipes(keywords []string, filter RecipeFilter) 
 }
 
 func (r *SQLiteRepository) GetOrCreateDay(date string) (Day, error) {
+	return r.GetOrCreateDayForAccount(0, date)
+}
+
+func (r *SQLiteRepository) GetOrCreateDayForAccount(accountID int64, date string) (Day, error) {
 	if err := (Day{Date: date}).Validate(); err != nil {
 		return Day{}, err
 	}
-	_, err := r.db.Exec(`INSERT INTO days(date) VALUES (?) ON CONFLICT(date) DO NOTHING`, date)
+	_, err := r.db.Exec(`INSERT INTO days(account_id,date) VALUES (?,?) ON CONFLICT(account_id,date) DO NOTHING`, accountID, date)
 	if err != nil {
 		return Day{}, err
 	}
 	var day Day
-	err = r.db.QueryRow(`SELECT day_id, date FROM days WHERE date=?`, date).Scan(&day.ID, &day.Date)
+	err = r.db.QueryRow(`SELECT day_id, date FROM days WHERE account_id=? AND date=?`, accountID, date).Scan(&day.ID, &day.Date)
 	return day, err
 }
 
 func (r *SQLiteRepository) GetDay(date string) (Day, error) {
+	return r.GetDayForAccount(0, date)
+}
+
+func (r *SQLiteRepository) GetDayForAccount(accountID int64, date string) (Day, error) {
 	var day Day
-	err := r.db.QueryRow(`SELECT day_id, date FROM days WHERE date=?`, date).Scan(&day.ID, &day.Date)
+	err := r.db.QueryRow(`SELECT day_id, date FROM days WHERE account_id=? AND date=?`, accountID, date).Scan(&day.ID, &day.Date)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Day{}, ErrDayNotFound
 	}
@@ -636,35 +837,56 @@ func (r *SQLiteRepository) GetDay(date string) (Day, error) {
 }
 
 func (r *SQLiteRepository) AssignMeal(dayID, recipeID int, mealType MealType) (Meal, error) {
+	return r.AssignMealForAccount(0, dayID, recipeID, mealType)
+}
+
+func (r *SQLiteRepository) AssignMealForAccount(accountID int64, dayID, recipeID int, mealType MealType) (Meal, error) {
 	meal := Meal{DayID: dayID, RecipeID: recipeID, MealType: mealType}
 	if err := meal.Validate(); err != nil {
 		return Meal{}, err
 	}
-	if _, err := r.GetRecipe(recipeID); err != nil {
+	var ownedDay int
+	if err := r.db.QueryRow(`SELECT day_id FROM days WHERE account_id=? AND day_id=?`, accountID, dayID).Scan(&ownedDay); err != nil {
+		return Meal{}, ErrDayNotFound
+	}
+	if _, err := r.GetRecipeForAccount(accountID, recipeID); err != nil {
 		return Meal{}, err
 	}
 	_, err := r.db.Exec(`INSERT INTO meals(day_id, recipe_id, meal_type) VALUES (?, ?, ?) ON CONFLICT(day_id, meal_type) DO UPDATE SET recipe_id=excluded.recipe_id`, dayID, recipeID, string(mealType))
 	if err != nil {
 		return Meal{}, err
 	}
-	return r.GetMeal(dayID, mealType)
+	return r.GetMealForAccount(accountID, dayID, mealType)
 }
 
 func (r *SQLiteRepository) GetMeal(dayID int, mealType MealType) (Meal, error) {
+	return r.GetMealForAccount(0, dayID, mealType)
+}
+
+func (r *SQLiteRepository) GetMealForAccount(accountID int64, dayID int, mealType MealType) (Meal, error) {
 	var meal Meal
-	err := r.db.QueryRow(`SELECT meal_id, day_id, recipe_id, meal_type FROM meals WHERE day_id=? AND meal_type=?`, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType)
+	err := r.db.QueryRow(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type
+		FROM meals m JOIN days d ON d.day_id=m.day_id
+		WHERE d.account_id=? AND m.day_id=? AND m.meal_type=?`, accountID, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Meal{}, ErrMealNotFound
 	}
 	if err != nil {
 		return Meal{}, err
 	}
-	meal.Recipe, err = r.GetRecipe(meal.RecipeID)
+	meal.Recipe, err = r.GetRecipeForAccount(accountID, meal.RecipeID)
 	return meal, err
 }
 
 func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
-	rows, err := r.db.Query(`SELECT meal_id, day_id, recipe_id, meal_type FROM meals WHERE day_id=? ORDER BY CASE meal_type WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 ELSE 3 END`, dayID)
+	return r.ListMealsForAccount(0, dayID)
+}
+
+func (r *SQLiteRepository) ListMealsForAccount(accountID int64, dayID int) ([]Meal, error) {
+	rows, err := r.db.Query(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type
+		FROM meals m JOIN days d ON d.day_id=m.day_id
+		WHERE d.account_id=? AND m.day_id=?
+		ORDER BY CASE m.meal_type WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 ELSE 3 END`, accountID, dayID)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +907,7 @@ func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
 		return nil, err
 	}
 	for i := range result {
-		result[i].Recipe, err = r.GetRecipe(result[i].RecipeID)
+		result[i].Recipe, err = r.GetRecipeForAccount(accountID, result[i].RecipeID)
 		if err != nil {
 			return nil, err
 		}
@@ -694,7 +916,13 @@ func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
 }
 
 func (r *SQLiteRepository) RemoveMeal(dayID int, mealType MealType) error {
-	result, err := r.db.Exec(`DELETE FROM meals WHERE day_id=? AND meal_type=?`, dayID, string(mealType))
+	return r.RemoveMealForAccount(0, dayID, mealType)
+}
+
+func (r *SQLiteRepository) RemoveMealForAccount(accountID int64, dayID int, mealType MealType) error {
+	result, err := r.db.Exec(`DELETE FROM meals
+		WHERE day_id=? AND meal_type=?
+		AND EXISTS (SELECT 1 FROM days WHERE days.day_id=meals.day_id AND days.account_id=?)`, dayID, string(mealType), accountID)
 	if err != nil {
 		return err
 	}
@@ -723,4 +951,22 @@ func scanRecipe(row scanner) (Recipe, error) {
 		return Recipe{}, fmt.Errorf("decode instructions: %w", err)
 	}
 	return recipe, nil
+}
+
+func scanAccount(row scanner) (Account, string, error) {
+	var account Account
+	var preferences, restrictions, passwordHash string
+	if err := row.Scan(&account.ID, &account.Name, &preferences, &restrictions, &account.TypicalServings, &passwordHash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Account{}, "", ErrAccountNotFound
+		}
+		return Account{}, "", err
+	}
+	if err := json.Unmarshal([]byte(preferences), &account.DietaryPreferences); err != nil {
+		return Account{}, "", fmt.Errorf("decode account dietary preferences: %w", err)
+	}
+	if err := json.Unmarshal([]byte(restrictions), &account.DietaryRestrictions); err != nil {
+		return Account{}, "", fmt.Errorf("decode account dietary restrictions: %w", err)
+	}
+	return account, passwordHash, nil
 }

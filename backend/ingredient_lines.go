@@ -19,7 +19,7 @@ type ingredientUnitAlias struct {
 }
 
 var (
-	ingredientAmountPattern = regexp.MustCompile(`(?i)^((?:\d+\s+)?\d+/\d+|\d+(?:\.\d+)?|[¼½¾⅓⅔⅛⅜⅝⅞]|one|two|three|four|five|six|seven|eight|nine|ten|a|an)(?:\s+(.*))?$`)
+	ingredientAmountPattern = regexp.MustCompile(`(?i)^((?:\d+\s+)?\d+/\d+|\d+\s*[¼½¾⅓⅔⅛⅜⅝⅞]|\d+(?:\.\d+)?|[¼½¾⅓⅔⅛⅜⅝⅞]|one|two|three|four|five|six|seven|eight|nine|ten|a|an)(?:\s+(.*))?$`)
 	ingredientUnitAliases   = buildIngredientUnitAliases()
 	ingredientModifiers     = []string{
 		"extra virgin", "boneless", "skinless", "unsalted", "chopped", "crushed",
@@ -182,11 +182,7 @@ func parseIngredientAmount(text string) (float64, bool) {
 	case "ten":
 		return 10, true
 	}
-	if strings.Contains(text, " ") {
-		parts := strings.Fields(text)
-		if len(parts) != 2 {
-			return 0, false
-		}
+	if parts := strings.Fields(text); len(parts) == 2 {
 		whole, err := strconv.ParseFloat(parts[0], 64)
 		if err != nil {
 			return 0, false
@@ -196,6 +192,12 @@ func parseIngredientAmount(text string) (float64, bool) {
 			return 0, false
 		}
 		return whole + fraction, true
+	}
+	for symbol, fraction := range vulgarFractions {
+		if whole, found := strings.CutSuffix(text, symbol); found {
+			value, err := strconv.ParseFloat(whole, 64)
+			return value + fraction, err == nil
+		}
 	}
 	if strings.Contains(text, "/") {
 		parts := strings.Split(text, "/")
@@ -262,7 +264,10 @@ func cleanIngredientName(name string, singularize bool) string {
 		last = last[:len(last)-2]
 	case strings.HasSuffix(lower, "ches"), strings.HasSuffix(lower, "shes"), strings.HasSuffix(lower, "xes"), strings.HasSuffix(lower, "zes"):
 		last = last[:len(last)-2]
-	case strings.HasSuffix(lower, "s") && !strings.HasSuffix(lower, "ss"):
+	case strings.HasSuffix(lower, "ss"), strings.HasSuffix(lower, "us"),
+		strings.HasSuffix(lower, "is"), lower == "molasses":
+		// These endings also occur in singular ingredient names.
+	case strings.HasSuffix(lower, "s"):
 		last = last[:len(last)-1]
 	}
 	words[len(words)-1] = last

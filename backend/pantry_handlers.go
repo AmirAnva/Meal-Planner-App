@@ -10,12 +10,13 @@ import (
 )
 
 func (api *API) deleteIngredient(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "ingredient id must be a positive integer")
 		return
 	}
-	if err := api.store.DeleteIngredient(id); err != nil {
+	if err := api.store.DeleteIngredientForAccount(accountID, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "ingredient not found")
 			return
@@ -31,6 +32,7 @@ func (api *API) deleteIngredient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) addPantryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	var input struct {
 		Ingredient string  `json:"ingredient"`
 		Quantity   float64 `json:"quantity"`
@@ -53,11 +55,11 @@ func (api *API) addPantryItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ingredient, err := api.store.GetIngredientByName(input.Ingredient)
+	ingredient, err := api.store.GetIngredientByNameForAccount(accountID, input.Ingredient)
 	if errors.Is(err, sql.ErrNoRows) {
-		ingredient, err = api.store.CreateIngredient(Ingredient{Name: input.Ingredient})
+		ingredient, err = api.store.CreateIngredientForAccount(accountID, Ingredient{Name: input.Ingredient})
 		if err != nil {
-			ingredient, err = api.store.GetIngredientByName(input.Ingredient)
+			ingredient, err = api.store.GetIngredientByNameForAccount(accountID, input.Ingredient)
 		}
 	}
 	if err != nil {
@@ -71,7 +73,7 @@ func (api *API) addPantryItem(w http.ResponseWriter, r *http.Request) {
 		Quantity:     input.Quantity,
 		Unit:         &input.Unit,
 	}
-	item, created, err := api.store.AddPantryItem(item)
+	item, created, err := api.store.AddPantryItemForAccount(accountID, item)
 	if errors.Is(err, ErrPantryUnitMismatch) {
 		writeError(w, http.StatusConflict, "ingredient is already in the pantry with a different unit")
 		return
@@ -89,6 +91,7 @@ func (api *API) addPantryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) updatePantryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "pantry item id must be a positive integer")
@@ -107,7 +110,7 @@ func (api *API) updatePantryItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := api.store.ListPantryItems()
+	items, err := api.store.ListPantryItemsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not update pantry item")
 		return
@@ -125,7 +128,7 @@ func (api *API) updatePantryItem(w http.ResponseWriter, r *http.Request) {
 	}
 	item.Quantity = quantity.Quantity
 	item.Unit = &quantity.Unit
-	if err := api.store.PutPantryItem(item); err != nil {
+	if err := api.store.PutPantryItemForAccount(accountID, item); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not update pantry item")
 		return
 	}
@@ -133,12 +136,13 @@ func (api *API) updatePantryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) deletePantryItem(w http.ResponseWriter, r *http.Request) {
+	accountID := api.optionalAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "pantry item id must be a positive integer")
 		return
 	}
-	if err := api.store.DeletePantryItem(id); err != nil {
+	if err := api.store.DeletePantryItemForAccount(accountID, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "pantry item not found")
 			return

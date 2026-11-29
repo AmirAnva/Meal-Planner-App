@@ -128,15 +128,17 @@ func (quantity PantryQuantity) Validate() error {
 		return errors.New("unsupported pantry unit")
 	}
 }
+
 func (r *Recipe) prepareStructuredIngredients() {
 	if r.StructuredIngredients == nil {
 		return
 	}
-	r.Ingredients = []string{}
-	for _, i := range r.StructuredIngredients {
-		r.Ingredients = append(r.Ingredients, strconv.FormatFloat(i.Quantity, 'f', -1, 64)+" "+strings.TrimSpace(i.Unit)+" "+strings.TrimSpace(i.Name))
+	r.Ingredients = make([]string, 0, len(r.StructuredIngredients))
+	for _, ingredient := range r.StructuredIngredients {
+		r.Ingredients = append(r.Ingredients, strconv.FormatFloat(ingredient.Quantity, 'f', -1, 64)+" "+strings.TrimSpace(ingredient.Unit)+" "+strings.TrimSpace(ingredient.Name))
 	}
 }
+
 func (r Recipe) Validate() error {
 	if r.PrepTimeMinutes != nil && *r.PrepTimeMinutes < 0 {
 		return errors.New("preparation time must be non-negative")
@@ -155,20 +157,21 @@ func (r Recipe) Validate() error {
 			return fmt.Errorf("at least one ingredient is required")
 		}
 		seen := map[string]bool{}
-		for _, i := range r.StructuredIngredients {
-			name := strings.ToLower(strings.TrimSpace(i.Name))
-			if name == "" || len(i.Name) > 120 || strings.TrimSpace(i.Unit) == "" || len(i.Unit) > 30 || i.Quantity <= 0 || math.IsNaN(i.Quantity) || math.IsInf(i.Quantity, 0) || seen[name] {
+		for _, ingredient := range r.StructuredIngredients {
+			name := strings.ToLower(strings.TrimSpace(ingredient.Name))
+			if name == "" || len(ingredient.Name) > 120 || strings.TrimSpace(ingredient.Unit) == "" || len(ingredient.Unit) > 30 || ingredient.Quantity <= 0 || math.IsNaN(ingredient.Quantity) || math.IsInf(ingredient.Quantity, 0) || seen[name] {
 				return fmt.Errorf("invalid or duplicate ingredient")
 			}
 			seen[name] = true
 		}
-		valid := false
-		for _, step := range r.Instructions {
-			if strings.TrimSpace(step) != "" {
-				valid = true
+		validInstruction := false
+		for _, instruction := range r.Instructions {
+			if strings.TrimSpace(instruction) != "" {
+				validInstruction = true
+				break
 			}
 		}
-		if !valid {
+		if !validInstruction {
 			return fmt.Errorf("instructions are required")
 		}
 	}

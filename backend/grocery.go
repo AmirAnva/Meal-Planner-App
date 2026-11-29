@@ -24,12 +24,16 @@ type GroceryRequirement struct {
 }
 
 func (r *SQLiteRepository) GetGroceryItem(id int) (GroceryItem, error) {
+	return r.GetGroceryItemForAccount(0, id)
+}
+
+func (r *SQLiteRepository) GetGroceryItemForAccount(accountID int64, id int) (GroceryItem, error) {
 	var item GroceryItem
 	var ingredientID sql.NullInt64
 	var name, unit sql.NullString
 	var quantity sql.NullFloat64
 	var purchased int
-	err := r.db.QueryRow(`SELECT grocery_item_id, ingredient_id, name, quantity, unit, purchased FROM grocery_items WHERE grocery_item_id=?`, id).Scan(&item.ID, &ingredientID, &name, &quantity, &unit, &purchased)
+	err := r.db.QueryRow(`SELECT grocery_item_id, ingredient_id, name, quantity, unit, purchased FROM grocery_items WHERE account_id=? AND grocery_item_id=?`, accountID, id).Scan(&item.ID, &ingredientID, &name, &quantity, &unit, &purchased)
 	if err != nil {
 		return GroceryItem{}, err
 	}
@@ -77,6 +81,10 @@ func unitConversion(from, to string) (float64, bool) {
 }
 
 func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]GroceryRequirement, error) {
+	return r.GenerateGroceryRequirementsForAccount(0, recipeIDs)
+}
+
+func (r *SQLiteRepository) GenerateGroceryRequirementsForAccount(accountID int64, recipeIDs []int) ([]GroceryRequirement, error) {
 	if len(recipeIDs) == 0 {
 		return nil, ErrInvalidGroceryItem
 	}
@@ -87,7 +95,7 @@ func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]Groce
 			return nil, ErrInvalidGroceryItem
 		}
 		if occurrences[id] == 0 {
-			if _, err := r.GetRecipe(id); err != nil {
+			if _, err := r.GetRecipeForAccount(accountID, id); err != nil {
 				return nil, err
 			}
 			orderedIDs = append(orderedIDs, id)
@@ -96,7 +104,7 @@ func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]Groce
 	}
 	grouped := map[int][]*GroceryRequirement{}
 	for _, id := range orderedIDs {
-		items, err := r.ListRecipeIngredients(id)
+		items, err := r.ListRecipeIngredientsForAccount(accountID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +128,7 @@ func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]Groce
 			}
 		}
 	}
-	pantry, err := r.ListPantryItems()
+	pantry, err := r.ListPantryItemsForAccount(accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,11 +145,9 @@ func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]Groce
 			if item.Unit != nil {
 				pantryUnit = *item.Unit
 			}
-			{
-				if factor, ok := unitConversion(pantryUnit, req.Unit); ok {
-					req.PantryQuantity = item.Quantity * factor
-					continue
-				}
+			if factor, ok := unitConversion(pantryUnit, req.Unit); ok {
+				req.PantryQuantity = item.Quantity * factor
+				continue
 			}
 			req.PantryComparable = false
 			req.Status = "incomparable"
@@ -177,6 +183,10 @@ func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]Groce
 }
 
 func (r *SQLiteRepository) AddMissingRequirements(items []GroceryRequirement) ([]GroceryItem, error) {
+	return r.AddMissingRequirementsForAccount(0, items)
+}
+
+func (r *SQLiteRepository) AddMissingRequirementsForAccount(accountID int64, items []GroceryRequirement) ([]GroceryItem, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
@@ -188,7 +198,7 @@ func (r *SQLiteRepository) AddMissingRequirements(items []GroceryRequirement) ([
 			continue
 		}
 		ingredientID, quantity, unit, name := req.Ingredient.ID, req.MissingQuantity, req.Unit, req.Ingredient.Name
-		item, err := upsertUnpurchasedGroceryItemTx(tx, GroceryItem{IngredientID: &ingredientID, Name: &name, Quantity: &quantity, Unit: &unit})
+		item, err := upsertUnpurchasedGroceryItemTx(tx, accountID, GroceryItem{IngredientID: &ingredientID, Name: &name, Quantity: &quantity, Unit: &unit})
 		if err != nil {
 			return nil, err
 		}
@@ -200,133 +210,17 @@ func (r *SQLiteRepository) AddMissingRequirements(items []GroceryRequirement) ([
 	return added, nil
 }
 
-func upsertUnpurchasedGroceryItemTx(tx *sql.Tx, item GroceryItem) (GroceryItem, error) {
+func createGroceryItemTx(tx *sql.Tx, accountID int64, item GroceryItem) (GroceryItem, error) {
 	validated, err := normalizeGroceryItem(item)
 	if err != nil {
 		return GroceryItem{}, err
 	}
-	if validated.Purchased {
-		return createGroceryItemTx(tx, validated)
-	}
-
-	nameKey := ""
-	if validated.Name != nil {
-		nameKey = strings.TrimSpace(*validated.Name)
-	}
-
-	var rows *sql.Rows
 	if validated.IngredientID != nil {
-		rows, err = tx.Query(
-			`SELECT grocery_item_id, ingredient_id, name, quantity, unit, purchased
-			 FROM grocery_items
-			 WHERE purchased = 0 AND (ingredient_id = ? OR (ingredient_id IS NULL AND ? != '' AND lower(trim(name)) = lower(?)))
-			 ORDER BY grocery_item_id`,
-			*validated.IngredientID, nameKey, nameKey,
-		)
-	} else {
-		rows, err = tx.Query(
-			`SELECT grocery_item_id, ingredient_id, name, quantity, unit, purchased
-			 FROM grocery_items
-			 WHERE purchased = 0 AND lower(trim(name)) = lower(?)
-			 ORDER BY grocery_item_id`,
-			nameKey,
-		)
-	}
-	if err != nil {
-		return GroceryItem{}, err
-	}
-
-	var candidates []GroceryItem
-	for rows.Next() {
-		var cand GroceryItem
-		var iid sql.NullInt64
-		var cname, cunit sql.NullString
-		var cqty sql.NullFloat64
-		var cpurchased int
-		if err := rows.Scan(&cand.ID, &iid, &cname, &cqty, &cunit, &cpurchased); err != nil {
-			rows.Close()
+		if err := ensureAccountIngredient(tx, accountID, *validated.IngredientID); err != nil {
 			return GroceryItem{}, err
 		}
-		if iid.Valid {
-			v := int(iid.Int64)
-			cand.IngredientID = &v
-		}
-		if cname.Valid {
-			cand.Name = &cname.String
-		}
-		if cqty.Valid {
-			cand.Quantity = &cqty.Float64
-		}
-		if cunit.Valid {
-			cand.Unit = &cunit.String
-		}
-		cand.Purchased = cpurchased != 0
-		candidates = append(candidates, cand)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return GroceryItem{}, err
-	}
-	rows.Close()
-
-	for _, cand := range candidates {
-		compatible := false
-		factor := 1.0
-
-		switch {
-		case cand.Quantity == nil && cand.Unit == nil:
-			compatible = true
-		case validated.Quantity == nil && validated.Unit == nil:
-			compatible = true
-		case cand.Unit == nil && validated.Unit == nil:
-			compatible = true
-		case cand.Unit != nil && validated.Unit != nil:
-			if converted, ok := unitConversion(*validated.Unit, *cand.Unit); ok {
-				compatible = true
-				factor = converted
-			}
-		}
-
-		if !compatible {
-			continue
-		}
-
-		merged := cand
-		if merged.IngredientID == nil && validated.IngredientID != nil {
-			merged.IngredientID = validated.IngredientID
-		}
-		if merged.Name == nil && validated.Name != nil {
-			merged.Name = validated.Name
-		}
-		if merged.Unit == nil && validated.Unit != nil {
-			merged.Unit = validated.Unit
-		}
-		if cand.Quantity != nil && validated.Quantity != nil {
-			sum := *cand.Quantity + (*validated.Quantity)*factor
-			merged.Quantity = &sum
-		} else if validated.Quantity != nil {
-			q := *validated.Quantity
-			merged.Quantity = &q
-		}
-
-		if _, err := tx.Exec(
-			`UPDATE grocery_items SET ingredient_id=?, name=?, quantity=?, unit=? WHERE grocery_item_id=?`,
-			merged.IngredientID, merged.Name, merged.Quantity, merged.Unit, merged.ID,
-		); err != nil {
-			return GroceryItem{}, err
-		}
-		return merged, nil
-	}
-
-	return createGroceryItemTx(tx, validated)
-}
-
-func createGroceryItemTx(tx *sql.Tx, item GroceryItem) (GroceryItem, error) {
-	validated, err := normalizeGroceryItem(item)
-	if err != nil {
-		return GroceryItem{}, err
-	}
-	result, err := tx.Exec(`INSERT INTO grocery_items(ingredient_id,name,quantity,unit,purchased) VALUES(?,?,?,?,?)`, validated.IngredientID, validated.Name, validated.Quantity, validated.Unit, validated.Purchased)
+	result, err := tx.Exec(`INSERT INTO grocery_items(account_id,ingredient_id,name,quantity,unit,purchased) VALUES(?,?,?,?,?,?)`, accountID, validated.IngredientID, validated.Name, validated.Quantity, validated.Unit, validated.Purchased)
 	if err != nil {
 		return GroceryItem{}, err
 	}
@@ -338,68 +232,202 @@ func createGroceryItemTx(tx *sql.Tx, item GroceryItem) (GroceryItem, error) {
 	return validated, nil
 }
 
-// MovePurchasedGrocery transfers one purchased item atomically.
+func upsertUnpurchasedGroceryItemTx(tx *sql.Tx, accountID int64, item GroceryItem) (GroceryItem, error) {
+	validated, err := normalizeGroceryItem(item)
+	if err != nil {
+		return GroceryItem{}, err
+	}
+	if validated.Purchased {
+		return createGroceryItemTx(tx, accountID, validated)
+	}
+
+	nameKey := ""
+	if validated.Name != nil {
+		nameKey = strings.TrimSpace(*validated.Name)
+	}
+	var rows *sql.Rows
+	if validated.IngredientID != nil {
+		rows, err = tx.Query(
+			`SELECT grocery_item_id, ingredient_id, name, quantity, unit, purchased
+			 FROM grocery_items
+			 WHERE account_id=? AND purchased=0
+			   AND (ingredient_id=? OR (ingredient_id IS NULL AND ?!='' AND lower(trim(name))=lower(?)))
+			 ORDER BY grocery_item_id`,
+			accountID, *validated.IngredientID, nameKey, nameKey,
+		)
+	} else {
+		rows, err = tx.Query(
+			`SELECT grocery_item_id, ingredient_id, name, quantity, unit, purchased
+			 FROM grocery_items
+			 WHERE account_id=? AND purchased=0 AND lower(trim(name))=lower(?)
+			 ORDER BY grocery_item_id`,
+			accountID, nameKey,
+		)
+	}
+	if err != nil {
+		return GroceryItem{}, err
+	}
+	var candidates []GroceryItem
+	for rows.Next() {
+		var candidate GroceryItem
+		var ingredientID sql.NullInt64
+		var name, unit sql.NullString
+		var quantity sql.NullFloat64
+		var purchased int
+		if err := rows.Scan(&candidate.ID, &ingredientID, &name, &quantity, &unit, &purchased); err != nil {
+			rows.Close()
+			return GroceryItem{}, err
+		}
+		if ingredientID.Valid {
+			value := int(ingredientID.Int64)
+			candidate.IngredientID = &value
+		}
+		if name.Valid {
+			candidate.Name = &name.String
+		}
+		if quantity.Valid {
+			candidate.Quantity = &quantity.Float64
+		}
+		if unit.Valid {
+			candidate.Unit = &unit.String
+		}
+		candidate.Purchased = purchased != 0
+		candidates = append(candidates, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return GroceryItem{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return GroceryItem{}, err
+	}
+
+	for _, candidate := range candidates {
+		compatible := false
+		factor := 1.0
+		switch {
+		case candidate.Quantity == nil && candidate.Unit == nil,
+			validated.Quantity == nil && validated.Unit == nil,
+			candidate.Unit == nil && validated.Unit == nil:
+			compatible = true
+		case candidate.Unit != nil && validated.Unit != nil:
+			if converted, ok := unitConversion(*validated.Unit, *candidate.Unit); ok {
+				compatible = true
+				factor = converted
+			}
+		}
+		if !compatible {
+			continue
+		}
+
+		merged := candidate
+		if merged.IngredientID == nil && validated.IngredientID != nil {
+			merged.IngredientID = validated.IngredientID
+		}
+		if merged.Name == nil && validated.Name != nil {
+			merged.Name = validated.Name
+		}
+		if merged.Unit == nil && validated.Unit != nil {
+			merged.Unit = validated.Unit
+		}
+		if candidate.Quantity != nil && validated.Quantity != nil {
+			sum := *candidate.Quantity + *validated.Quantity*factor
+			merged.Quantity = &sum
+		} else if validated.Quantity != nil {
+			quantity := *validated.Quantity
+			merged.Quantity = &quantity
+		}
+		if _, err := tx.Exec(
+			`UPDATE grocery_items SET ingredient_id=?, name=?, quantity=?, unit=?
+			 WHERE account_id=? AND grocery_item_id=?`,
+			merged.IngredientID, merged.Name, merged.Quantity, merged.Unit, accountID, merged.ID,
+		); err != nil {
+			return GroceryItem{}, err
+		}
+		return merged, nil
+	}
+	return createGroceryItemTx(tx, accountID, validated)
+}
+
 func (r *SQLiteRepository) MovePurchasedGrocery(id int) error {
+	return r.MovePurchasedGroceryForAccount(0, id)
+}
+
+func (r *SQLiteRepository) MovePurchasedGroceryForAccount(accountID int64, id int) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var iid sql.NullInt64
+
+	var ingredientID sql.NullInt64
 	var name, unit sql.NullString
-	var qty sql.NullFloat64
+	var quantity sql.NullFloat64
 	var purchased bool
-	err = tx.QueryRow(`SELECT ingredient_id,name,quantity,unit,purchased FROM grocery_items WHERE grocery_item_id=?`, id).Scan(&iid, &name, &qty, &unit, &purchased)
+	err = tx.QueryRow(
+		`SELECT ingredient_id, name, quantity, unit, purchased
+		 FROM grocery_items WHERE account_id=? AND grocery_item_id=?`,
+		accountID, id,
+	).Scan(&ingredientID, &name, &quantity, &unit, &purchased)
 	if err != nil {
 		return err
 	}
 	if !purchased {
 		return errors.New("item is not purchased")
 	}
-	if !iid.Valid {
-		n := strings.TrimSpace(name.String)
-		if n == "" {
+	if !ingredientID.Valid {
+		ingredientName := strings.TrimSpace(name.String)
+		if ingredientName == "" {
 			return ErrInvalidGroceryItem
 		}
-		if _, err = tx.Exec(`INSERT INTO ingredients(name) VALUES (?) ON CONFLICT(name) DO NOTHING`, n); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id, name) VALUES (?, ?)`, accountID, ingredientName); err != nil {
 			return err
 		}
-		if err = tx.QueryRow(`SELECT ingredient_id FROM ingredients WHERE name=?`, n).Scan(&iid.Int64); err != nil {
+		if err := tx.QueryRow(`SELECT ingredient_id FROM ingredients WHERE account_id=? AND name=? COLLATE NOCASE`, accountID, ingredientName).Scan(&ingredientID.Int64); err != nil {
 			return err
 		}
+	} else if err := ensureAccountIngredient(tx, accountID, int(ingredientID.Int64)); err != nil {
+		return err
 	}
 	amount := 1.0
-	if qty.Valid {
-		amount = qty.Float64
+	if quantity.Valid {
+		amount = quantity.Float64
 	}
 	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return ErrInvalidGroceryItem
 	}
-	incoming := strings.TrimSpace(unit.String)
-	if incoming == "" {
-		incoming = "each"
+	incomingUnit := strings.TrimSpace(unit.String)
+	if incomingUnit == "" {
+		incomingUnit = "each"
 	}
-	var old float64
-	var oldUnit sql.NullString
-	err = tx.QueryRow(`SELECT quantity,unit FROM pantry_items WHERE ingredient_id=?`, iid.Int64).Scan(&old, &oldUnit)
-	if err == nil && old > 0 {
-		target := strings.TrimSpace(oldUnit.String)
-		if target == "" {
-			target = "each"
+	var existingQuantity float64
+	var existingUnit sql.NullString
+	err = tx.QueryRow(
+		`SELECT quantity, unit FROM pantry_items WHERE account_id=? AND ingredient_id=?`,
+		accountID, ingredientID.Int64,
+	).Scan(&existingQuantity, &existingUnit)
+	if err == nil && existingQuantity > 0 {
+		targetUnit := strings.TrimSpace(existingUnit.String)
+		if targetUnit == "" {
+			targetUnit = "each"
 		}
-		factor, ok := unitConversion(incoming, target)
+		factor, ok := unitConversion(incomingUnit, targetUnit)
 		if !ok {
 			return errors.New("incompatible pantry unit")
 		}
-		amount = old + amount*factor
-		incoming = target
+		amount = existingQuantity + amount*factor
+		incomingUnit = targetUnit
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO pantry_items(ingredient_id,quantity,unit) VALUES(?,?,?) ON CONFLICT(ingredient_id) DO UPDATE SET quantity=excluded.quantity,unit=excluded.unit`, iid.Int64, amount, incoming); err != nil {
+	if _, err := tx.Exec(
+		`INSERT INTO pantry_items(account_id, ingredient_id, quantity, unit) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(account_id, ingredient_id) DO UPDATE SET quantity=excluded.quantity, unit=excluded.unit`,
+		accountID, ingredientID.Int64, amount, incomingUnit,
+	); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`DELETE FROM grocery_items WHERE grocery_item_id=?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM grocery_items WHERE account_id=? AND grocery_item_id=?`, accountID, id); err != nil {
 		return err
 	}
 	return tx.Commit()

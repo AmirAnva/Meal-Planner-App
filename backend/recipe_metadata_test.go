@@ -23,6 +23,12 @@ CREATE TABLE recipes (
   ingredients TEXT NOT NULL,
   instructions TEXT NOT NULL
 );
+CREATE TABLE days (
+  day_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL UNIQUE
+);
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+INSERT INTO schema_migrations VALUES (2);
 INSERT INTO recipes VALUES (7, 'Soup', '["carrot"]', '["Simmer"]');`)
 	db.Close()
 	if err != nil {
@@ -38,6 +44,12 @@ INSERT INTO recipes VALUES (7, 'Soup', '["carrot"]', '["Simmer"]');`)
 		return repo
 	}
 	repo := open()
+	if _, err := repo.GetOrCreateDayForAccount(0, "2026-11-28"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetOrCreateDayForAccount(42, "2026-11-28"); err != nil {
+		t.Fatalf("same date for a second account: %v", err)
+	}
 	legacy, err := repo.GetRecipe(7)
 	if err != nil || legacy.Name != "Soup" || strings.Join(legacy.Ingredients, ",") != "carrot" ||
 		strings.Join(legacy.Instructions, ",") != "Simmer" || legacy.Description != "" ||
@@ -79,6 +91,11 @@ func TestRecipeMetadataFilters(t *testing.T) {
 		if _, err := repo.CreateRecipe(recipe); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := repo.CreateRecipeForAccount(42, Recipe{
+		Name: "Private carrot soup", PrepTimeMinutes: &ten, Difficulty: "easy",
+	}); err != nil {
+		t.Fatal(err)
 	}
 	api := NewAPI(repo)
 	for _, test := range []struct {
