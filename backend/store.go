@@ -164,6 +164,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 			}
 		}
 	}
+	if err := migrateLegacyPantryTable(db); err != nil {
+		return err
+	}
+	if err := migratePantryQuantityColumns(db); err != nil {
+		return err
+	}
 	if err := migrateAccountScopedConstraints(db); err != nil {
 		return err
 	}
@@ -315,6 +321,138 @@ func migrateAccountScopedConstraints(db *sql.DB) error {
 		return fmt.Errorf("foreign key violation after account-scoping migration in %s", table)
 	}
 	return rows.Err()
+}
+
+func migrateLegacyPantryTable(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(pantry_items)`)
+	if err != nil {
+		return err
+	}
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if columns["ingredient_id"] || !columns["ingredient"] {
+		return nil
+	}
+
+	query := `SELECT ingredient, 0, NULL FROM pantry_items`
+	if columns["quantity"] && columns["unit"] {
+		query = `SELECT ingredient, quantity, unit FROM pantry_items`
+	} else if columns["quantity"] {
+		query = `SELECT ingredient, quantity, NULL FROM pantry_items`
+	}
+	legacyRows, err := db.Query(query)
+	if err != nil {
+		return err
+	}
+	type pantryStock struct {
+		name     string
+		quantity float64
+		unit     sql.NullString
+	}
+	var stock []pantryStock
+	for legacyRows.Next() {
+		var item pantryStock
+		if err := legacyRows.Scan(&item.name, &item.quantity, &item.unit); err != nil {
+			legacyRows.Close()
+			return err
+		}
+		stock = append(stock, item)
+	}
+	if err := legacyRows.Err(); err != nil {
+		legacyRows.Close()
+		return err
+	}
+	if err := legacyRows.Close(); err != nil {
+		return err
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE pantry_items RENAME TO pantry_items_legacy`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TABLE pantry_items (
+		account_id INTEGER NOT NULL DEFAULT 0,
+		ingredient_id INTEGER NOT NULL REFERENCES ingredients(ingredient_id),
+		quantity REAL NOT NULL DEFAULT 0,
+		unit TEXT,
+		PRIMARY KEY(account_id, ingredient_id)
+	)`); err != nil {
+		return err
+	}
+	for _, item := range stock {
+		name := strings.TrimSpace(item.name)
+		if name == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (0,?)`, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO pantry_items(account_id,ingredient_id,quantity,unit)
+			SELECT 0,ingredient_id,?,? FROM ingredients WHERE account_id=0 AND name=? COLLATE NOCASE`,
+			item.quantity, item.unit, name); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DROP TABLE pantry_items_legacy`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func migratePantryQuantityColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(pantry_items)`)
+	if err != nil {
+		return err
+	}
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !columns["quantity"] {
+		if _, err := db.Exec(`ALTER TABLE pantry_items ADD COLUMN quantity REAL NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !columns["unit"] {
+		if _, err := db.Exec(`ALTER TABLE pantry_items ADD COLUMN unit TEXT`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *SQLiteRepository) Close() error { return r.db.Close() }

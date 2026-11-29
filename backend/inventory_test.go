@@ -61,6 +61,128 @@ func TestRecipeIngredientPersistenceAndLegacyJSONSync(t *testing.T) {
 	}
 }
 
+func TestLegacyRecipeUpdatePreservesStructuredIngredientQuantityAndUnit(t *testing.T) {
+	repo := newTestRepository(t)
+	recipe, err := repo.CreateRecipe(Recipe{Name: "Soup", Ingredients: []string{"Carrot"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingredient, err := repo.GetIngredientByName("Carrot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quantity := 2.0
+	unit := "cup"
+	if err := repo.SetRecipeIngredients(recipe.ID, []RecipeIngredient{{
+		RecipeID: recipe.ID, IngredientID: ingredient.ID, Quantity: &quantity, Unit: &unit,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	recipe.Ingredients = []string{"Carrot"}
+	if _, err := repo.UpdateRecipe(recipe); err != nil {
+		t.Fatalf("UpdateRecipe legacy ingredients: %v", err)
+	}
+	items, err := repo.ListRecipeIngredients(recipe.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Quantity == nil || *items[0].Quantity != quantity ||
+		items[0].Unit == nil || *items[0].Unit != unit {
+		t.Fatalf("structured values after legacy update = %+v, want 2 cup", items)
+	}
+}
+
+func TestAddPantryItemAccumulatesOnlyMatchingUnits(t *testing.T) {
+	repo := newTestRepository(t)
+	ingredient, err := repo.CreateIngredient(Ingredient{Name: "Rice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := "kg"
+	created, createdNow, err := repo.AddPantryItem(PantryItem{
+		IngredientID: ingredient.ID, Quantity: 2, Unit: &unit,
+	})
+	if err != nil || !createdNow || created.Quantity != 2 {
+		t.Fatalf("first AddPantryItem() = %+v, %v, %v", created, createdNow, err)
+	}
+
+	added, createdNow, err := repo.AddPantryItem(PantryItem{
+		IngredientID: ingredient.ID, Quantity: 0.5, Unit: &unit,
+	})
+	if err != nil || createdNow || added.Quantity != 2.5 {
+		t.Fatalf("matching-unit AddPantryItem() = %+v, %v, %v", added, createdNow, err)
+	}
+
+	differentUnit := "g"
+	if _, createdNow, err := repo.AddPantryItem(PantryItem{
+		IngredientID: ingredient.ID, Quantity: 100, Unit: &differentUnit,
+	}); !errors.Is(err, ErrPantryUnitMismatch) || createdNow {
+		t.Fatalf("different-unit AddPantryItem() = created %v, error %v; want ErrPantryUnitMismatch", createdNow, err)
+	}
+	items, err := repo.ListPantryItems()
+	if err != nil || len(items) != 1 || items[0].Quantity != 2.5 ||
+		items[0].Unit == nil || *items[0].Unit != "kg" {
+		t.Fatalf("pantry after unit mismatch = %+v, %v; want 2.5 kg unchanged", items, err)
+	}
+}
+
+func TestAddPantryItemRejectsInvalidInputWithoutPersisting(t *testing.T) {
+	repo := newTestRepository(t)
+	ingredient, err := repo.CreateIngredient(Ingredient{Name: "Rice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unit := "kg"
+	tests := []struct {
+		name string
+		item PantryItem
+	}{
+		{name: "non-positive ingredient ID", item: PantryItem{IngredientID: 0, Quantity: 1, Unit: &unit}},
+		{name: "missing unit", item: PantryItem{IngredientID: ingredient.ID, Quantity: 1}},
+		{name: "blank unit", item: PantryItem{IngredientID: ingredient.ID, Quantity: 1, Unit: stringPointer("  ")}},
+		{name: "unsupported unit", item: PantryItem{IngredientID: ingredient.ID, Quantity: 1, Unit: stringPointer("bucket")}},
+		{name: "zero quantity", item: PantryItem{IngredientID: ingredient.ID, Quantity: 0, Unit: &unit}},
+		{name: "negative quantity", item: PantryItem{IngredientID: ingredient.ID, Quantity: -1, Unit: &unit}},
+		{name: "NaN quantity", item: PantryItem{IngredientID: ingredient.ID, Quantity: math.NaN(), Unit: &unit}},
+		{name: "infinite quantity", item: PantryItem{IngredientID: ingredient.ID, Quantity: math.Inf(1), Unit: &unit}},
+		{name: "unknown ingredient", item: PantryItem{IngredientID: ingredient.ID + 100, Quantity: 1, Unit: &unit}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, created, err := repo.AddPantryItem(test.item); err == nil || created {
+				t.Fatalf("AddPantryItem() = created %v, error %v; want error and no insert", created, err)
+			}
+		})
+	}
+	items, err := repo.ListPantryItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("pantry after rejected inputs = %+v, want empty", items)
+	}
+}
+
+func TestAddPantryItemNormalizesUnitCaseAndWhitespace(t *testing.T) {
+	repo := newTestRepository(t)
+	ingredient, err := repo.CreateIngredient(Ingredient{Name: "Flour"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstUnit := " KG "
+	first, created, err := repo.AddPantryItem(PantryItem{IngredientID: ingredient.ID, Quantity: 1, Unit: &firstUnit})
+	if err != nil || !created || first.Unit == nil || *first.Unit != "kg" {
+		t.Fatalf("AddPantryItem(first) = %+v, %v, %v; want normalized kg", first, created, err)
+	}
+	secondUnit := "kg"
+	second, created, err := repo.AddPantryItem(PantryItem{IngredientID: ingredient.ID, Quantity: 0.25, Unit: &secondUnit})
+	if err != nil || created || second.Quantity != 1.25 {
+		t.Fatalf("AddPantryItem(second) = %+v, %v, %v; want accumulated 1.25 kg", second, created, err)
+	}
+}
+
 // Chelsea Zhuang
 func TestLegacyIngredientMigrationRunsOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.db")

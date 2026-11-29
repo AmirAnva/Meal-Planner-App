@@ -12,6 +12,8 @@ type rowQuerier interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
+var ErrIngredientInUse = errors.New("ingredient is referenced by saved data")
+
 func ensureAccountIngredient(query rowQuerier, accountID int64, ingredientID int) error {
 	var exists int
 	if err := query.QueryRow(`SELECT COUNT(*) FROM ingredients WHERE account_id=? AND ingredient_id=?`, accountID, ingredientID).Scan(&exists); err != nil {
@@ -125,6 +127,14 @@ func (r *SQLiteRepository) GetIngredientForAccount(accountID int64, id int) (Ing
 	e := r.db.QueryRow(`SELECT ingredient_id,name FROM ingredients WHERE account_id=? AND ingredient_id=?`, accountID, id).Scan(&v.ID, &v.Name)
 	return v, e
 }
+func (r *SQLiteRepository) GetIngredientByName(name string) (Ingredient, error) {
+	return r.GetIngredientByNameForAccount(0, name)
+}
+func (r *SQLiteRepository) GetIngredientByNameForAccount(accountID int64, name string) (Ingredient, error) {
+	var v Ingredient
+	err := r.db.QueryRow(`SELECT ingredient_id,name FROM ingredients WHERE account_id=? AND name=? COLLATE NOCASE`, accountID, strings.TrimSpace(name)).Scan(&v.ID, &v.Name)
+	return v, err
+}
 func (r *SQLiteRepository) ListIngredients() ([]Ingredient, error) {
 	return r.ListIngredientsForAccount(0)
 }
@@ -166,15 +176,42 @@ func (r *SQLiteRepository) DeleteIngredient(id int) error {
 	return r.DeleteIngredientForAccount(0, id)
 }
 func (r *SQLiteRepository) DeleteIngredientForAccount(accountID int64, id int) error {
-	res, e := r.db.Exec(`DELETE FROM ingredients WHERE account_id=? AND ingredient_id=?`, accountID, id)
-	if e != nil {
-		return e
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
 	}
-	n, e := res.RowsAffected()
-	if e == nil && n == 0 {
-		e = sql.ErrNoRows
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM ingredients WHERE account_id=? AND ingredient_id=?`, accountID, id).Scan(&exists); err != nil {
+		return err
 	}
-	return e
+	if exists == 0 {
+		return sql.ErrNoRows
+	}
+	var references int
+	if err := tx.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM recipe_ingredients ri JOIN recipes rc ON rc.recipe_id=ri.recipe_id WHERE rc.account_id=? AND ri.ingredient_id=?) +
+		(SELECT COUNT(*) FROM pantry_items WHERE account_id=? AND ingredient_id=?) +
+		(SELECT COUNT(*) FROM grocery_items WHERE account_id=? AND ingredient_id=?)`,
+		accountID, id, accountID, id, accountID, id).Scan(&references); err != nil {
+		return err
+	}
+	if references > 0 {
+		return ErrIngredientInUse
+	}
+	res, err := tx.Exec(`DELETE FROM ingredients WHERE account_id=? AND ingredient_id=?`, accountID, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
 }
 
 func (r *SQLiteRepository) SetRecipeIngredients(recipeID int, items []RecipeIngredient) error {
@@ -285,6 +322,58 @@ func (r *SQLiteRepository) ListRecipeIngredientsForAccount(accountID int64, reci
 
 func (r *SQLiteRepository) PutPantryItem(v PantryItem) error {
 	return r.PutPantryItemForAccount(0, v)
+}
+func (r *SQLiteRepository) AddPantryItem(v PantryItem) (PantryItem, bool, error) {
+	return r.AddPantryItemForAccount(0, v)
+}
+func (r *SQLiteRepository) AddPantryItemForAccount(accountID int64, v PantryItem) (PantryItem, bool, error) {
+	if v.IngredientID <= 0 {
+		return PantryItem{}, false, errors.New("ingredient id must be positive")
+	}
+	if v.Unit == nil {
+		return PantryItem{}, false, errors.New("pantry unit is required")
+	}
+	unit := strings.ToLower(strings.TrimSpace(*v.Unit))
+	v.Unit = &unit
+	if err := (PantryQuantity{Quantity: v.Quantity, Unit: unit}).Validate(); err != nil {
+		return PantryItem{}, false, err
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return PantryItem{}, false, err
+	}
+	defer tx.Rollback()
+	if err := ensureAccountIngredient(tx, accountID, v.IngredientID); err != nil {
+		return PantryItem{}, false, err
+	}
+	var existingQuantity float64
+	var existingUnit sql.NullString
+	err = tx.QueryRow(`SELECT quantity,unit FROM pantry_items WHERE account_id=? AND ingredient_id=?`, accountID, v.IngredientID).Scan(&existingQuantity, &existingUnit)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return PantryItem{}, false, err
+	}
+	if err == nil {
+		if !existingUnit.Valid || strings.ToLower(strings.TrimSpace(existingUnit.String)) != unit {
+			return PantryItem{}, false, ErrPantryUnitMismatch
+		}
+		v.Quantity += existingQuantity
+		if _, err := tx.Exec(`UPDATE pantry_items SET quantity=? WHERE account_id=? AND ingredient_id=?`, v.Quantity, accountID, v.IngredientID); err != nil {
+			return PantryItem{}, false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return PantryItem{}, false, err
+		}
+		return v, false, nil
+	}
+	if _, err := tx.Exec(`INSERT INTO pantry_items(account_id,ingredient_id,quantity,unit) VALUES(?,?,?,?)`,
+		accountID, v.IngredientID, v.Quantity, unit); err != nil {
+		return PantryItem{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PantryItem{}, false, err
+	}
+	return v, true, nil
 }
 func (r *SQLiteRepository) PutPantryItemForAccount(accountID int64, v PantryItem) error {
 	if v.IngredientID <= 0 {
