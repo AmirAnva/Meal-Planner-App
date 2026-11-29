@@ -11,6 +11,30 @@ export function escapeHTML(str) {
 }
 
 // ── Recipe grid ─────────────────────────────────────────────────
+export function formatPrepTime(minutes) {
+  if (minutes === null || minutes === undefined || !Number.isFinite(Number(minutes))) return '';
+  const mins = Number(minutes);
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+export function formatDifficulty(difficulty) {
+  if (!difficulty) return '';
+  return difficulty.charAt(0).toUpperCase() + difficulty.slice(1);
+}
+
+export function getPrepTimeRange(tier) {
+  switch (tier) {
+    case '0-15': return { min: 0, max: 15 };
+    case '15-30': return { min: 15, max: 30 };
+    case '30-60': return { min: 30, max: 60 };
+    case '60+': return { min: 60, max: null };
+    default: return null;
+  }
+}
+
 export function render(recipeList = []) {
   const grid  = document.getElementById('recipe-grid');
   const empty = document.getElementById('empty-state');
@@ -18,7 +42,21 @@ export function render(recipeList = []) {
 
   const labels = v => (v || '').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
   const filters = [['recipe-category-filter','category'],['recipe-tag-filter','tags'],['recipe-diet-filter','dietary']];
-  const filtered = recipeList.filter(r=>filters.every(([id,key])=>{const v=document.getElementById(id)?.value;return !v || (key==='category' ? (r[key]||'').trim().toLowerCase()===v : labels(r[key]).includes(v));}));
+  const difficultyVal = document.getElementById('recipe-difficulty-filter')?.value || '';
+  const prepRange = getPrepTimeRange(document.getElementById('recipe-prep-filter')?.value || '');
+
+  const filtered = recipeList.filter(r => {
+    const matchesLabels = filters.every(([id,key])=>{const v=document.getElementById(id)?.value;return !v || (key==='category' ? (r[key]||'').trim().toLowerCase()===v : labels(r[key]).includes(v));});
+    if (!matchesLabels) return false;
+    if (difficultyVal && (r.difficulty || '') !== difficultyVal) return false;
+    if (prepRange) {
+      if (r.prep_time_minutes === null || r.prep_time_minutes === undefined) return false;
+      const mins = Number(r.prep_time_minutes);
+      if (prepRange.min !== null && mins < prepRange.min) return false;
+      if (prepRange.max !== null && mins > prepRange.max) return false;
+    }
+    return true;
+  });
 
   if (filtered.length === 0) {
     grid.innerHTML = '';
@@ -35,19 +73,34 @@ export function cardHTML(r) {
   const stepCount = (r.instructions && r.instructions.length) ? r.instructions.length : 0;
 
   let metaText = 'Click to view details';
-  if (ingCount > 0 || stepCount > 0) {
+  if (ingCount > 0 || stepCount > 0 || (r.prep_time_minutes !== null && r.prep_time_minutes !== undefined)) {
     const parts = [];
+    if (r.prep_time_minutes !== null && r.prep_time_minutes !== undefined) {
+      parts.push(`⏱ ${formatPrepTime(r.prep_time_minutes)}`);
+    }
     if (ingCount > 0) parts.push(`${ingCount} ingredient${ingCount === 1 ? '' : 's'}`);
     if (stepCount > 0) parts.push(`${stepCount} step${stepCount === 1 ? '' : 's'}`);
-    metaText = parts.join(' • ');
+    if (parts.length > 0) metaText = parts.join(' • ');
   }
+
+  const descHTML = r.description
+    ? `<p class="card-description">${escapeHTML(r.description)}</p>`
+    : '';
+
+  const diffBadge = r.difficulty
+    ? `<span class="difficulty-pill difficulty-${escapeHTML(r.difficulty)}">${escapeHTML(formatDifficulty(r.difficulty))}</span>`
+    : '';
+  const extraLabels = [r.category, r.tags, r.dietary].filter(Boolean).map(v => `<span>${escapeHTML(v)}</span>`).join('');
+  const labelsHTML = (diffBadge || extraLabels) ? `<div class="recipe-labels">${diffBadge}${extraLabels}</div>` : '';
 
   return `
     <div class="recipe-card" id="card-${r.id}" onclick="openDetailModal(${r.id})" title="Click to view recipe details">
       <button class="card-remove" onclick="event.stopPropagation(); removeRecipe(${r.id})" title="Remove recipe">&#x2715;</button>
       <div class="card-body">
         <div class="card-name">${escapeHTML(r.name)}</div>
-        <div class="card-meta">${metaText}</div><div class="recipe-labels">${[r.category,r.tags,r.dietary].filter(Boolean).map(v=>`<span>${escapeHTML(v)}</span>`).join('')}</div>
+        <div class="card-meta">${escapeHTML(metaText)}</div>
+        ${descHTML}
+        ${labelsHTML}
       </div>
     </div>`;
 }
@@ -346,6 +399,9 @@ export function openModal() {
   document.getElementById('modal-backdrop').style.display = 'flex';
   document.getElementById('modal-edit-id').value = '';
   document.getElementById('f-name').value         = '';
+  document.getElementById('f-description').value  = '';
+  document.getElementById('f-prep-time').value    = '';
+  document.getElementById('f-difficulty').value   = '';
   resetIngredientRows();
   for (const key of ['category','tags','dietary']) document.getElementById('f-'+key).value = '';
   document.getElementById('f-instructions').value = '';
@@ -359,6 +415,9 @@ export function openEditModal(id, recipeList = [], structured = []) {
   document.getElementById('modal-title').textContent = 'Edit Recipe';
   document.getElementById('modal-edit-id').value     = r.id;
   document.getElementById('f-name').value            = r.name;
+  document.getElementById('f-description').value     = r.description || '';
+  document.getElementById('f-prep-time').value       = (r.prep_time_minutes !== null && r.prep_time_minutes !== undefined) ? String(r.prep_time_minutes) : '';
+  document.getElementById('f-difficulty').value      = r.difficulty || '';
   for (const key of ['category','tags','dietary']) document.getElementById('f-'+key).value = r[key] || '';
   resetIngredientRows(structured.length ? structured.map(item => item.quantity != null && item.unit ? {name:item.ingredient.name, quantity:item.quantity, unit:item.unit} : parseIngredientLine(item.ingredient.name)) : (r.ingredients || []).map(parseIngredientLine).filter(Boolean));
   document.getElementById('f-instructions').value   = (r.instructions || []).join('\n');
@@ -371,6 +430,10 @@ export function closeModal() {
   if (backdrop) backdrop.style.display = 'none';
   document.getElementById('modal-edit-id').value = '';
   document.getElementById('f-name').value         = '';
+  document.getElementById('f-description').value  = '';
+  document.getElementById('f-prep-time').value    = '';
+  document.getElementById('f-difficulty').value   = '';
+  for (const key of ['category','tags','dietary']) document.getElementById('f-'+key).value = '';
   document.getElementById('recipe-ingredient-rows').replaceChildren();
   document.getElementById('f-instructions').value = '';
 }
@@ -513,7 +576,7 @@ export function adjustDetailScale(delta) {
   setDetailScale(activeDetailScale + Number(delta));
 }
 
-export function openDetailModal(id, recipeList = [], calendarMeals = {}) {
+export function openDetailModal(id, recipeList = [], calendarMeals = {}, account = null) {
   let r = recipeList.find(x => x.id === Number(id));
   if (!r) {
     // Check in assigned meals
@@ -537,6 +600,25 @@ export function openDetailModal(id, recipeList = [], calendarMeals = {}) {
     ? `<ol class="detail-list detail-instructions">${r.instructions.map(step => `<li>${escapeHTML(step)}</li>`).join('')}</ol>`
     : `<p class="detail-empty">No instructions provided.</p>`;
 
+  const metaChips = [];
+  if (r.prep_time_minutes !== null && r.prep_time_minutes !== undefined) {
+    metaChips.push(`<span class="detail-meta-pill">⏱ ${escapeHTML(formatPrepTime(r.prep_time_minutes))}</span>`);
+  }
+  if (r.difficulty) {
+    metaChips.push(`<span class="difficulty-pill difficulty-${escapeHTML(r.difficulty)}">${escapeHTML(formatDifficulty(r.difficulty))}</span>`);
+  }
+  [r.category, r.tags, r.dietary].filter(Boolean).forEach(val => {
+    metaChips.push(`<span class="detail-meta-pill">${escapeHTML(val)}</span>`);
+  });
+  if (account && account.typical_servings) {
+    metaChips.push(`<span class="detail-meta-pill detail-servings-hint">Typical servings: ${Number(account.typical_servings)}</span>`);
+  }
+
+  const metaRowHTML = metaChips.length ? `<div class="detail-meta-row">${metaChips.join('')}</div>` : '';
+  const descriptionHTML = r.description
+    ? `<div class="detail-section"><p class="detail-description">${escapeHTML(r.description)}</p></div>`
+    : '';
+
   const scalerControls = (r.ingredients && r.ingredients.length) ? `
     <div class="servings-scaler" aria-label="Servings scaler">
       <span class="scaler-label">Scale:</span>
@@ -555,6 +637,8 @@ export function openDetailModal(id, recipeList = [], calendarMeals = {}) {
   ` : '';
 
   document.getElementById('d-body').innerHTML = `
+    ${metaRowHTML}
+    ${descriptionHTML}
     <div class="detail-section">
       <div class="detail-section-header">
         <h3 class="detail-section-title" style="margin-bottom:0;">Ingredients</h3>
@@ -619,6 +703,22 @@ export function restoreRecipeCard(id) {
 export function readRecipeForm() {
   const editId = document.getElementById('modal-edit-id').value;
   const name = document.getElementById('f-name').value.trim();
+  const description = document.getElementById('f-description').value.trim();
+  const prepInput = document.getElementById('f-prep-time');
+  const prepTimeRaw = prepInput.value.trim();
+  let prep_time_minutes = null;
+  if (prepInput.validity && prepInput.validity.badInput) {
+    throw new Error('Preparation time must be a whole non-negative number of minutes.');
+  }
+  if (prepTimeRaw !== '') {
+    const parsedPrep = Number(prepTimeRaw);
+    if (!Number.isInteger(parsedPrep) || parsedPrep < 0) {
+      throw new Error('Preparation time must be a whole non-negative number of minutes.');
+    }
+    prep_time_minutes = parsedPrep;
+  }
+  const difficulty = document.getElementById('f-difficulty').value;
+
   const structured_ingredients = [...document.querySelectorAll('.recipe-ingredient-row')].map(row => ({
     name: row.querySelector('.ingredient-name').value.trim(),
     quantity: Number(row.querySelector('.ingredient-quantity').value),
@@ -630,7 +730,19 @@ export function readRecipeForm() {
   const instructions = document.getElementById('f-instructions').value
     .split('\n').map(value => value.trim()).filter(Boolean);
   if (!instructions.length) throw new Error('Enter at least one instruction.');
-  return { editId, payload: { name, ingredients, instructions, structured_ingredients, ...Object.fromEntries(["category","tags","dietary"].map(k=>[k,document.getElementById("f-"+k).value.trim()])) } };
+  return {
+    editId,
+    payload: {
+      name,
+      description,
+      prep_time_minutes,
+      difficulty,
+      ingredients,
+      instructions,
+      structured_ingredients,
+      ...Object.fromEntries(["category","tags","dietary"].map(k=>[k,document.getElementById("f-"+k).value.trim()])),
+    },
+  };
 }
 
 export function getDetailRecipeId() {
@@ -1272,4 +1384,235 @@ export function addRecipeIngredientRow(item = {}) {
 function resetIngredientRows(items = []) {
   document.getElementById('recipe-ingredient-rows').replaceChildren();
   (items.length ? items : [{}]).forEach(addRecipeIngredientRow);
+}
+
+// ── Account Auth & Profile ────────────────────────────────────────
+let activeAuthMode = 'login';
+
+function parseTagList(raw) {
+  const seen = new Set();
+  const result = [];
+  String(raw || '')
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean)
+    .forEach(item => {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(item);
+      }
+    });
+  return result;
+}
+
+export function renderNavAccount(account) {
+  const signInBtn = document.getElementById('nav-signin-btn');
+  const registerBtn = document.getElementById('nav-register-btn');
+  const profileBtn = document.getElementById('nav-profile-btn');
+  const avatarEl = document.getElementById('nav-profile-avatar');
+  const nameEl = document.getElementById('nav-profile-name');
+  if (!signInBtn || !registerBtn || !profileBtn) return;
+
+  if (account && account.name) {
+    signInBtn.style.display = 'none';
+    registerBtn.style.display = 'none';
+    profileBtn.style.display = 'inline-flex';
+    if (avatarEl) avatarEl.textContent = account.name.trim().charAt(0).toUpperCase() || 'U';
+    if (nameEl) nameEl.textContent = account.name;
+  } else {
+    signInBtn.style.display = 'inline-flex';
+    registerBtn.style.display = 'inline-flex';
+    profileBtn.style.display = 'none';
+  }
+}
+
+export function setAuthMode(mode = 'login') {
+  activeAuthMode = mode === 'register' ? 'register' : 'login';
+  const isRegister = activeAuthMode === 'register';
+
+  document.querySelectorAll('#auth-mode-tabs .filter-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mode === activeAuthMode);
+  });
+
+  const titleEl = document.getElementById('auth-modal-title');
+  const regFields = document.getElementById('auth-register-fields');
+  const submitBtn = document.getElementById('auth-submit-btn');
+  const pwInput = document.getElementById('auth-password');
+  const pwHint = document.getElementById('auth-password-hint');
+  const servingsInput = document.getElementById('auth-servings');
+
+  if (titleEl) titleEl.textContent = isRegister ? 'Create Account' : 'Sign In';
+  if (regFields) regFields.style.display = isRegister ? 'block' : 'none';
+  if (submitBtn) submitBtn.textContent = isRegister ? 'Create Account' : 'Sign In';
+  if (pwInput) pwInput.autocomplete = isRegister ? 'new-password' : 'current-password';
+  if (pwHint) pwHint.style.display = isRegister ? 'inline' : 'none';
+  if (servingsInput) servingsInput.required = isRegister;
+}
+
+export function openAuthModal(mode = 'login') {
+  const backdrop = document.getElementById('auth-modal-backdrop');
+  if (!backdrop) return;
+  setAuthMode(mode);
+
+  const nameInput = document.getElementById('auth-name');
+  const pwInput = document.getElementById('auth-password');
+  const servingsInput = document.getElementById('auth-servings');
+  const prefInput = document.getElementById('auth-preferences');
+  const restInput = document.getElementById('auth-restrictions');
+
+  if (nameInput) nameInput.value = '';
+  if (pwInput) pwInput.value = '';
+  if (servingsInput) servingsInput.value = '2';
+  if (prefInput) prefInput.value = '';
+  if (restInput) restInput.value = '';
+
+  backdrop.style.display = 'flex';
+  if (nameInput) nameInput.focus();
+}
+
+export function closeAuthModal() {
+  const backdrop = document.getElementById('auth-modal-backdrop');
+  if (backdrop) backdrop.style.display = 'none';
+  const pwInput = document.getElementById('auth-password');
+  if (pwInput) pwInput.value = '';
+}
+
+export function backdropAuthClick(e) {
+  if (e.target === e.currentTarget) closeAuthModal();
+}
+
+export function readAuthForm() {
+  const mode = activeAuthMode;
+  const name = document.getElementById('auth-name').value.trim();
+  const password = document.getElementById('auth-password').value;
+  if (!name) throw new Error('Username is required.');
+  if (!password) throw new Error('Password is required.');
+
+  if (mode === 'login') {
+    return { mode, payload: { name, password } };
+  }
+
+  const passwordBytes = new TextEncoder().encode(password).length;
+  if (passwordBytes < 8 || passwordBytes > 72) {
+    throw new Error('Password must be between 8 and 72 bytes.');
+  }
+
+  const servingsInput = document.getElementById('auth-servings');
+  const servings = Number(servingsInput.value);
+  if ((servingsInput.validity && servingsInput.validity.badInput) || !Number.isInteger(servings) || servings < 1 || servings > 20) {
+    throw new Error('Typical servings must be a whole number between 1 and 20.');
+  }
+
+  const dietary_preferences = parseTagList(document.getElementById('auth-preferences').value);
+  const dietary_restrictions = parseTagList(document.getElementById('auth-restrictions').value);
+  if (dietary_preferences.length > 50 || dietary_restrictions.length > 50) {
+    throw new Error('You can save up to 50 items per dietary list.');
+  }
+  if (dietary_preferences.some(p => [...p].length > 100) || dietary_restrictions.some(p => [...p].length > 100)) {
+    throw new Error('Each dietary preference or restriction must be 100 characters or less.');
+  }
+
+  return {
+    mode,
+    payload: {
+      name,
+      password,
+      dietary_preferences,
+      dietary_restrictions,
+      typical_servings: servings,
+    },
+  };
+}
+
+export function syncProfileChips() {
+  const pairs = [
+    ['profile-preferences', 'profile-preference-chips'],
+    ['profile-restrictions', 'profile-restriction-chips'],
+  ];
+  pairs.forEach(([inputId, containerId]) => {
+    const input = document.getElementById(inputId);
+    const container = document.getElementById(containerId);
+    if (!input || !container) return;
+    const activeSet = new Set(parseTagList(input.value).map(v => v.toLowerCase()));
+    container.querySelectorAll('.profile-chip').forEach(btn => {
+      const active = activeSet.has(btn.textContent.trim().toLowerCase());
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  });
+}
+
+export function toggleProfileChip(inputId, value) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const current = parseTagList(input.value);
+  const lowerVal = value.trim().toLowerCase();
+  const exists = current.some(item => item.toLowerCase() === lowerVal);
+  const next = exists
+    ? current.filter(item => item.toLowerCase() !== lowerVal)
+    : [...current, value.trim()];
+  input.value = next.join(', ');
+  syncProfileChips();
+}
+
+export function openProfileModal(account) {
+  if (!account) return;
+  const backdrop = document.getElementById('profile-modal-backdrop');
+  if (!backdrop) return;
+
+  document.getElementById('profile-name').value = account.name || '';
+  document.getElementById('profile-password').value = '';
+  document.getElementById('profile-servings').value = account.typical_servings || 2;
+  document.getElementById('profile-preferences').value = (account.dietary_preferences || []).join(', ');
+  document.getElementById('profile-restrictions').value = (account.dietary_restrictions || []).join(', ');
+  syncProfileChips();
+
+  backdrop.style.display = 'flex';
+  document.getElementById('profile-name').focus();
+}
+
+export function closeProfileModal() {
+  const backdrop = document.getElementById('profile-modal-backdrop');
+  if (backdrop) backdrop.style.display = 'none';
+  const pwInput = document.getElementById('profile-password');
+  if (pwInput) pwInput.value = '';
+}
+
+export function backdropProfileClick(e) {
+  if (e.target === e.currentTarget) closeProfileModal();
+}
+
+export function readProfileForm() {
+  const name = document.getElementById('profile-name').value.trim();
+  const password = document.getElementById('profile-password').value;
+  const servingsInput = document.getElementById('profile-servings');
+  const servings = Number(servingsInput.value);
+  const dietary_preferences = parseTagList(document.getElementById('profile-preferences').value);
+  const dietary_restrictions = parseTagList(document.getElementById('profile-restrictions').value);
+
+  if (!name) throw new Error('Profile name is required.');
+  if (password) {
+    const passwordBytes = new TextEncoder().encode(password).length;
+    if (passwordBytes < 8 || passwordBytes > 72) {
+      throw new Error('New password must be between 8 and 72 bytes.');
+    }
+  }
+  if ((servingsInput.validity && servingsInput.validity.badInput) || !Number.isInteger(servings) || servings < 1 || servings > 20) {
+    throw new Error('Typical servings must be a whole number between 1 and 20.');
+  }
+  if (dietary_preferences.length > 50 || dietary_restrictions.length > 50) {
+    throw new Error('You can save up to 50 items per dietary list.');
+  }
+  if (dietary_preferences.some(p => [...p].length > 100) || dietary_restrictions.some(p => [...p].length > 100)) {
+    throw new Error('Each dietary preference or restriction must be 100 characters or less.');
+  }
+
+  return {
+    name,
+    password,
+    dietary_preferences,
+    dietary_restrictions,
+    typical_servings: servings,
+  };
 }

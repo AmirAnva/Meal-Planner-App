@@ -57,8 +57,14 @@
       </li>
     </ul>
 
-
-    
+    <div class="nav-account" id="nav-account">
+      <button type="button" class="btn-secondary btn-sm" id="nav-signin-btn" onclick="openAuthModal('login')">Sign In</button>
+      <button type="button" class="btn-add btn-sm" id="nav-register-btn" onclick="openAuthModal('register')">Sign Up</button>
+      <button type="button" class="nav-profile-btn" id="nav-profile-btn" onclick="openProfileModal()" style="display:none" title="View or edit profile">
+        <span class="nav-profile-avatar" id="nav-profile-avatar">U</span>
+        <span class="nav-profile-name" id="nav-profile-name">Account</span>
+      </button>
+    </div>
 
   </nav>
   <!-- END NAVBAR -->
@@ -87,10 +93,27 @@
     </div>
 
     <div class="recipe-filters">
-<label>Category <select id="recipe-category-filter" class="form-input"><option value="">All categories</option></select></label>
-<label>Tag <select id="recipe-tag-filter" class="form-input"><option value="">All tags</option></select></label>
-<label>Dietary restrictions <select id="recipe-diet-filter" class="form-input"><option value="">All diets</option></select></label>
-</div>
+      <label>Category <select id="recipe-category-filter" class="form-input"><option value="">All categories</option></select></label>
+      <label>Tag <select id="recipe-tag-filter" class="form-input"><option value="">All tags</option></select></label>
+      <label>Dietary restrictions <select id="recipe-diet-filter" class="form-input"><option value="">All diets</option></select></label>
+      <label>Difficulty
+        <select id="recipe-difficulty-filter" class="form-input">
+          <option value="">All difficulties</option>
+          <option value="easy">Easy</option>
+          <option value="medium">Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+      </label>
+      <label>Prep time
+        <select id="recipe-prep-filter" class="form-input">
+          <option value="">Any prep time</option>
+          <option value="0-15">Quick (0–15 min)</option>
+          <option value="15-30">15–30 min</option>
+          <option value="30-60">30–60 min</option>
+          <option value="60+">60+ min</option>
+        </select>
+      </label>
+    </div>
 <!-- Recipe card grid -->
     <div class="recipe-grid" id="recipe-grid"></div>
 
@@ -343,6 +366,25 @@
 
         <label class="form-label">Recipe Name <span class="required">*</span></label>
         <input class="form-input" id="f-name" type="text" placeholder="e.g. Avocado Toast" required />
+
+        <label class="form-label" for="f-description">Description <span class="optional">(optional)</span></label>
+        <textarea class="form-input form-textarea" id="f-description" rows="2" placeholder="A short summary of the dish, flavor notes, or serving ideas…"></textarea>
+
+        <div class="form-row-2">
+          <div>
+            <label class="form-label" for="f-prep-time">Prep Time (minutes) <span class="optional">(optional)</span></label>
+            <input class="form-input" id="f-prep-time" type="number" min="0" step="1" placeholder="e.g. 20" />
+          </div>
+          <div>
+            <label class="form-label" for="f-difficulty">Difficulty <span class="optional">(optional)</span></label>
+            <select class="form-input" id="f-difficulty">
+              <option value="">Not specified</option>
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+          </div>
+        </div>
 
         <label class="form-label" for="f-category">Category</label><input class="form-input" id="f-category" maxlength="100" placeholder="e.g. Breakfast">
 <label class="form-label" for="f-tags">Tags (comma separated)</label><input class="form-input" id="f-tags" maxlength="500" placeholder="Quick, Budget-friendly">
@@ -604,6 +646,107 @@
     </div>
   </div>
   <!-- END RESCHEDULE MEAL MODAL -->
+
+  <!-- AUTH MODAL (SIGN IN / REGISTER) -->
+  <div class="modal-backdrop" id="auth-modal-backdrop" onclick="backdropAuthClick(event)" style="display:none">
+    <div class="modal">
+
+      <div class="modal-header">
+        <h2 id="auth-modal-title">Sign In</h2>
+        <button class="modal-close" onclick="closeAuthModal()" aria-label="Close modal">&#x2715;</button>
+      </div>
+
+      <form class="modal-body" onsubmit="submitAuthForm(event)">
+        <div class="filter-tabs auth-mode-tabs" id="auth-mode-tabs">
+          <button type="button" class="filter-tab active" data-mode="login" onclick="setAuthMode('login')">Sign In</button>
+          <button type="button" class="filter-tab" data-mode="register" onclick="setAuthMode('register')">Create Account</button>
+        </div>
+
+        <label class="form-label" for="auth-name">Username <span class="required">*</span></label>
+        <input class="form-input" id="auth-name" type="text" maxlength="100" placeholder="e.g. Jamie" required autocomplete="username" />
+
+        <label class="form-label" for="auth-password">Password <span class="required">*</span> <span class="optional" id="auth-password-hint">(8–72 characters)</span></label>
+        <input class="form-input" id="auth-password" type="password" maxlength="72" placeholder="Enter password" required autocomplete="current-password" />
+
+        <div id="auth-register-fields" style="display:none">
+          <label class="form-label" for="auth-servings">Typical Number of Servings <span class="required">*</span></label>
+          <input class="form-input" id="auth-servings" type="number" min="1" max="20" step="1" value="2" />
+
+          <label class="form-label" for="auth-preferences">Dietary Preferences <span class="optional">(comma separated, optional)</span></label>
+          <input class="form-input" id="auth-preferences" type="text" placeholder="e.g. Vegetarian, High-protein, Mediterranean" />
+
+          <label class="form-label" for="auth-restrictions">Dietary Restrictions <span class="optional">(comma separated, optional)</span></label>
+          <input class="form-input" id="auth-restrictions" type="text" placeholder="e.g. Gluten-free, Dairy-free, Nut-free" />
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeAuthModal()">Cancel</button>
+          <button type="submit" class="btn-add" id="auth-submit-btn">Sign In</button>
+        </div>
+      </form>
+
+    </div>
+  </div>
+  <!-- END AUTH MODAL -->
+
+  <!-- PROFILE & PREFERENCES MODAL -->
+  <div class="modal-backdrop" id="profile-modal-backdrop" onclick="backdropProfileClick(event)" style="display:none">
+    <div class="modal modal-profile">
+
+      <div class="modal-header">
+        <h2>Account &amp; Preferences</h2>
+        <button class="modal-close" onclick="closeProfileModal()" aria-label="Close modal">&#x2715;</button>
+      </div>
+
+      <form class="modal-body" onsubmit="submitProfileForm(event)">
+        <label class="form-label" for="profile-name">Profile Name <span class="required">*</span></label>
+        <input class="form-input" id="profile-name" type="text" maxlength="100" required autocomplete="username" />
+
+        <div class="form-row-2">
+          <div>
+            <label class="form-label" for="profile-servings">Typical Servings <span class="required">*</span></label>
+            <input class="form-input" id="profile-servings" type="number" min="1" max="20" step="1" value="2" required />
+          </div>
+          <div>
+            <label class="form-label" for="profile-password">New Password <span class="optional">(optional)</span></label>
+            <input class="form-input" id="profile-password" type="password" maxlength="72" placeholder="Leave blank to keep" autocomplete="new-password" />
+          </div>
+        </div>
+
+        <label class="form-label" for="profile-preferences">Dietary Preferences <span class="optional">(comma separated)</span></label>
+        <input class="form-input" id="profile-preferences" type="text" placeholder="e.g. Vegetarian, High-protein, Low-carb" oninput="syncProfileChips()" />
+        <div class="profile-chip-group" id="profile-preference-chips">
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-preferences', 'Vegetarian')">Vegetarian</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-preferences', 'Vegan')">Vegan</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-preferences', 'Pescatarian')">Pescatarian</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-preferences', 'High-protein')">High-protein</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-preferences', 'Low-carb')">Low-carb</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-preferences', 'Mediterranean')">Mediterranean</button>
+        </div>
+
+        <label class="form-label" for="profile-restrictions">Dietary Restrictions <span class="optional">(comma separated)</span></label>
+        <input class="form-input" id="profile-restrictions" type="text" placeholder="e.g. Gluten-free, Dairy-free, Halal" oninput="syncProfileChips()" />
+        <div class="profile-chip-group" id="profile-restriction-chips">
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-restrictions', 'Gluten-free')">Gluten-free</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-restrictions', 'Dairy-free')">Dairy-free</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-restrictions', 'Nut-free')">Nut-free</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-restrictions', 'Halal')">Halal</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-restrictions', 'Kosher')">Kosher</button>
+          <button type="button" class="profile-chip" onclick="toggleProfileChip('profile-restrictions', 'Low-sodium')">Low-sodium</button>
+        </div>
+
+        <div class="modal-actions profile-modal-actions">
+          <button type="button" class="btn-secondary btn-signout" onclick="logoutAccount()">Sign Out</button>
+          <div class="detail-actions-right">
+            <button type="button" class="btn-secondary" onclick="closeProfileModal()">Cancel</button>
+            <button type="submit" class="btn-add" id="profile-submit-btn">Save Changes</button>
+          </div>
+        </div>
+      </form>
+
+    </div>
+  </div>
+  <!-- END PROFILE & PREFERENCES MODAL -->
 
   <!-- Toast notification -->
   <div class="toast" id="toast"></div>

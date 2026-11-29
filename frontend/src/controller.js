@@ -38,6 +38,13 @@ let weekStartDate       = '';
 let isReschedulingMeal  = false;
 let isGeneratingGrocery = false;
 
+// Account State
+let currentAccount        = null;
+let accountSessionVersion = 0;
+let isAuthenticating      = false;
+let isSavingProfile       = false;
+let isLoggingOut          = false;
+
 // ── API helper ────────────────────────────────────────────────────
 async function apiFetch(path, options = {}) {
   const res = await fetch(path, options);
@@ -75,12 +82,7 @@ async function loadRecipes() {
   try {
     const data = await apiFetch('/api/recipes');
     recipes = Array.isArray(data) ? data : (data && Array.isArray(data.recipes) ? data.recipes : []);
-    const searchInput = document.getElementById('search-input');
-    if (searchInput && searchInput.value.trim()) {
-      handleSearch(searchInput.value);
-    } else {
-      refreshRecipeFilters(); View.render(recipes);
-    }
+    await applyRecipeSearchAndFilters();
   } catch (err) {
     View.showToast('Could not load recipes: ' + err.message);
   }
@@ -163,12 +165,7 @@ async function submitRecipe(e) {
       });
       recipes = recipes.map(r => r.id === updated.id ? updated : r);
       View.closeModal();
-      const searchInput = document.getElementById('search-input');
-      if (searchInput && searchInput.value.trim()) {
-        handleSearch(searchInput.value);
-      } else {
-        refreshRecipeFilters(); View.render(recipes);
-      }
+      await applyRecipeSearchAndFilters();
       loadCalendar();
       View.showToast(`"${updated.name}" updated!`);
     } else {
@@ -180,12 +177,7 @@ async function submitRecipe(e) {
       });
       recipes.push(created);
       View.closeModal();
-      const searchInput = document.getElementById('search-input');
-      if (searchInput && searchInput.value.trim()) {
-        handleSearch(searchInput.value);
-      } else {
-        refreshRecipeFilters(); View.render(recipes);
-      }
+      await applyRecipeSearchAndFilters();
       View.showToast(`"${created.name}" added!`);
     }
   } catch (err) {
@@ -211,12 +203,7 @@ async function removeRecipe(id) {
     await apiFetch(`/api/recipes/${id}`, { method: 'DELETE' });
     setTimeout(() => {
       recipes = recipes.filter(r => r.id !== Number(id));
-      const searchInput = document.getElementById('search-input');
-      if (searchInput && searchInput.value.trim()) {
-        handleSearch(searchInput.value);
-      } else {
-        refreshRecipeFilters(); View.render(recipes);
-      }
+      applyRecipeSearchAndFilters();
       loadCalendar();
       View.showToast('Recipe removed.');
     }, 200);
@@ -233,25 +220,45 @@ async function editFromDetail() {
   await openStructuredEdit(id);
 }
 
-// ── Search in Recipes ─────────────────────────────────────────────
-async function handleSearch(val) {
-  const query = val.trim();
+// ── Search & Filter in Recipes ────────────────────────────────────
+async function applyRecipeSearchAndFilters() {
+  const query = (document.getElementById('search-input')?.value || '').trim();
+  const difficulty = document.getElementById('recipe-difficulty-filter')?.value || '';
+  const prepRange = View.getPrepTimeRange(document.getElementById('recipe-prep-filter')?.value || '');
   const requestId = ++searchRequestId;
 
-  if (!query) {
-    refreshRecipeFilters(); View.render(recipes);
+  if (!query && !difficulty && !prepRange) {
+    refreshRecipeFilters();
+    View.render(recipes);
     return;
   }
 
+  const params = new URLSearchParams();
+  if (query) params.set('q', query);
+  if (difficulty) params.set('difficulty', difficulty);
+  if (prepRange) {
+    if (prepRange.min !== null) params.set('min_prep_time_minutes', String(prepRange.min));
+    if (prepRange.max !== null) params.set('max_prep_time_minutes', String(prepRange.max));
+  }
+
+  const endpoint = query
+    ? `/api/recipes/search?${params.toString()}`
+    : `/api/recipes?${params.toString()}`;
+
   try {
-    const data = await apiFetch(`/api/recipes/search?q=${encodeURIComponent(query)}`);
+    const data = await apiFetch(endpoint);
     if (requestId !== searchRequestId) return;
     const results = Array.isArray(data) ? data : (data && Array.isArray(data.recipes) ? data.recipes : []);
-    refreshRecipeFilters(); View.render(results);
+    refreshRecipeFilters();
+    View.render(results);
   } catch (err) {
     if (requestId !== searchRequestId) return;
-    View.showToast('Could not search recipes: ' + err.message);
+    View.showToast('Could not filter recipes: ' + err.message);
   }
+}
+
+async function handleSearch() {
+  await applyRecipeSearchAndFilters();
 }
 
 // ── Page navigation ───────────────────────────────────────────────
@@ -873,7 +880,7 @@ function openMealSelectorForDate(dateStr, mealType) {
 
 function openDetailModalForDate(recipeId, dateStr) {
   selectedDate = dateStr;
-  View.openDetailModal(recipeId, recipes, monthMealsByDate[dateStr] || {});
+  View.openDetailModal(recipeId, recipes, monthMealsByDate[dateStr] || {}, currentAccount);
 }
 
 function removeMealOnDate(dateStr, mealType) {
@@ -1278,6 +1285,123 @@ async function generateGroceryFromDetail() {
   }
 }
 
+// ── Account Auth & Profile Controller ─────────────────────────────
+async function loadAccountSession() {
+  const version = accountSessionVersion;
+  try {
+    const res = await fetch('/api/account');
+    if (version !== accountSessionVersion) return;
+    if (res.status === 401) {
+      currentAccount = null;
+    } else if (res.ok) {
+      currentAccount = await res.json();
+    }
+  } catch (_) {
+    // Non-fatal: continue in guest state if account check fails
+  }
+  if (version === accountSessionVersion) {
+    View.renderNavAccount(currentAccount);
+  }
+}
+
+async function reloadAccountScopedData() {
+  searchRequestId++;
+  mealSearchRequestId++;
+  pantryLoadRequestId++;
+  pantryInFlightIds.clear();
+  pantryItemUpdateVersions.clear();
+  groceryItemUpdateVersions.clear();
+
+  ingredientsList = [];
+  pantryItems = [];
+  groceryItems = [];
+  monthMealsByDate = {};
+  View.renderIngredientDatalist([]);
+
+  const tasks = [loadRecipes(), loadCalendar(currentYear, currentMonth)];
+  const groceryView = document.getElementById('grocery-view');
+  if (groceryView && groceryView.style.display !== 'none') {
+    tasks.push(loadGroceryItems());
+  } else {
+    View.renderGroceryList([], groceryFilter, grocerySearchQuery);
+  }
+  const pantryView = document.getElementById('pantry-view');
+  if (pantryView && pantryView.style.display !== 'none') {
+    tasks.push(loadPantryItems());
+  } else {
+    View.renderPantryList([], pantryFilter, pantrySearchQuery);
+  }
+  await Promise.all(tasks);
+}
+
+async function submitAuthForm(e) {
+  e.preventDefault();
+  if (isAuthenticating) return;
+
+  isAuthenticating = true;
+  try {
+    const { mode, payload } = View.readAuthForm();
+    const endpoint = mode === 'register' ? '/api/accounts' : '/api/accounts/login';
+    const account = await apiFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    accountSessionVersion++;
+    currentAccount = account;
+    View.renderNavAccount(currentAccount);
+    View.closeAuthModal();
+    await reloadAccountScopedData();
+    View.showToast(mode === 'register' ? `Welcome, ${account.name}!` : `Signed in as ${account.name}!`);
+  } catch (err) {
+    View.showToast(err.message);
+  } finally {
+    isAuthenticating = false;
+  }
+}
+
+async function submitProfileForm(e) {
+  e.preventDefault();
+  if (isSavingProfile || !currentAccount) return;
+
+  isSavingProfile = true;
+  try {
+    const payload = View.readProfileForm();
+    const updated = await apiFetch('/api/account', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    accountSessionVersion++;
+    currentAccount = updated;
+    View.renderNavAccount(currentAccount);
+    View.closeProfileModal();
+    View.showToast('Profile and preferences saved!');
+  } catch (err) {
+    View.showToast('Could not update profile: ' + err.message);
+  } finally {
+    isSavingProfile = false;
+  }
+}
+
+async function logoutAccount() {
+  if (isLoggingOut) return;
+  isLoggingOut = true;
+  try {
+    await apiFetch('/api/accounts/logout', { method: 'POST' });
+    accountSessionVersion++;
+    currentAccount = null;
+    View.renderNavAccount(null);
+    View.closeProfileModal();
+    await reloadAccountScopedData();
+    View.showToast('Signed out.');
+  } catch (err) {
+    View.showToast('Could not sign out: ' + err.message);
+  } finally {
+    isLoggingOut = false;
+  }
+}
+
 // ── Bind event handlers to window for inline HTML attributes ───────
 Object.assign(window, {
   navigateTo,
@@ -1292,7 +1416,7 @@ Object.assign(window, {
   openEditModal: openStructuredEdit,
   removeRecipe,
   editFromDetail,
-  openDetailModal: (id) => View.openDetailModal(id, recipes, monthMealsByDate[selectedDate] || {}),
+  openDetailModal: (id) => View.openDetailModal(id, recipes, monthMealsByDate[selectedDate] || {}, currentAccount),
   closeDetailModal: View.closeDetailModal,
   backdropClick: View.backdropClick,
   backdropDetailClick: View.backdropDetailClick,
@@ -1346,11 +1470,33 @@ Object.assign(window, {
   clearGenerateRecipeSelection,
   runGenerateGrocery,
   generateGroceryFromDetail,
+  openAuthModal: View.openAuthModal,
+  closeAuthModal: View.closeAuthModal,
+  backdropAuthClick: View.backdropAuthClick,
+  setAuthMode: View.setAuthMode,
+  submitAuthForm,
+  openProfileModal: () => View.openProfileModal(currentAccount),
+  closeProfileModal: View.closeProfileModal,
+  backdropProfileClick: View.backdropProfileClick,
+  submitProfileForm,
+  logoutAccount,
+  toggleProfileChip: View.toggleProfileChip,
+  syncProfileChips: View.syncProfileChips,
 });
 
 // ── Keyboard shortcuts ────────────────────────────────────────────
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    const profileModal = document.getElementById('profile-modal-backdrop');
+    if (profileModal && profileModal.style.display !== 'none') {
+      View.closeProfileModal();
+      return;
+    }
+    const authModal = document.getElementById('auth-modal-backdrop');
+    if (authModal && authModal.style.display !== 'none') {
+      View.closeAuthModal();
+      return;
+    }
     const rescheduleModal = document.getElementById('reschedule-modal-backdrop');
     if (rescheduleModal && rescheduleModal.style.display !== 'none') {
       View.closeRescheduleModal();
@@ -1396,10 +1542,12 @@ document.addEventListener('keydown', e => {
 // ── Init ──────────────────────────────────────────────────────────
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
+    loadAccountSession();
     loadRecipes();
     loadCalendar();
   });
 } else {
+  loadAccountSession();
   loadRecipes();
   loadCalendar();
 }
@@ -1422,4 +1570,4 @@ function refreshRecipeFilters(){
  el.replaceChildren(new Option(title,''),...vals.map(v=>new Option(v,v))); if(vals.includes(old))el.value=old;
  }
 }
-for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter']) document.getElementById(id)?.addEventListener('change',()=>handleSearch(document.getElementById('search-input').value));
+for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter','recipe-difficulty-filter','recipe-prep-filter']) document.getElementById(id)?.addEventListener('change',()=>applyRecipeSearchAndFilters());
