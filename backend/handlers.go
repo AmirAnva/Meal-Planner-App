@@ -208,9 +208,34 @@ func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func recipeFilter(r *http.Request) (RecipeFilter, error) {
+	query := r.URL.Query()
+	filter := RecipeFilter{Difficulty: RecipeDifficulty(query.Get("difficulty"))}
+	for _, bound := range []struct {
+		key  string
+		dest **int
+	}{
+		{"min_prep_time_minutes", &filter.MinPrepTimeMinutes},
+		{"max_prep_time_minutes", &filter.MaxPrepTimeMinutes},
+	} {
+		if query.Has(bound.key) {
+			minutes, err := strconv.Atoi(query.Get(bound.key))
+			if err != nil {
+				return RecipeFilter{}, fmt.Errorf("%s must be an integer", bound.key)
+			}
+			*bound.dest = &minutes
+		}
+	}
+	return filter, filter.Validate()
+}
+
 func (api *API) listRecipes(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
-	recipes, err := api.store.ListRecipesForAccount(accountID)
+	filter, err := recipeFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	recipes, err := api.store.FilterRecipesForAccount(api.optionalAccountID(r), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load recipes")
 		return
@@ -220,8 +245,12 @@ func (api *API) listRecipes(w http.ResponseWriter, r *http.Request) {
 
 func (api *API) searchRecipes(w http.ResponseWriter, r *http.Request) {
 	query := strings.Join(r.URL.Query()["q"], " ")
-	accountID := api.optionalAccountID(r)
-	recipes, err := api.store.SearchRecipesForAccount(accountID, query)
+	filter, err := recipeFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	recipes, err := api.store.SearchRecipesWithFilterForAccount(api.optionalAccountID(r), query, filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not search recipes")
 		return

@@ -173,6 +173,43 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 	if err := migrateAccountScopedConstraints(db); err != nil {
 		return err
 	}
+	if err := migrateLegacyRecipeIngredients(db); err != nil {
+		return err
+	}
+	return migrateRecipeMetadata(db)
+}
+
+func migrateRecipeMetadata(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)`)
+	if err != nil {
+		return err
+	}
+	added, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if added != 0 {
+		_, err = tx.Exec(`
+ALTER TABLE recipes ADD COLUMN description TEXT NOT NULL DEFAULT '';
+ALTER TABLE recipes ADD COLUMN prep_time_minutes INTEGER CHECK (
+  prep_time_minutes IS NULL OR (typeof(prep_time_minutes) = 'integer' AND prep_time_minutes >= 0)
+);
+ALTER TABLE recipes ADD COLUMN difficulty TEXT NOT NULL DEFAULT '' CHECK (
+  difficulty IN ('', 'easy', 'medium', 'hard')
+);`)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateLegacyRecipeIngredients(db *sql.DB) error {
 	var migrated int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=1`).Scan(&migrated); err != nil {
 		return err
@@ -217,15 +254,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 	}
 	defer tx.Rollback()
 	for _, recipe := range legacy {
-		for _, name := range recipe.names {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (0,?)`, name); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO recipe_ingredients(recipe_id, ingredient_id) SELECT ?, ingredient_id FROM ingredients WHERE account_id=0 AND name=?`, recipe.id, name); err != nil {
+		var existing int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM recipe_ingredients WHERE recipe_id=?`, recipe.id).Scan(&existing); err != nil {
+			return err
+		}
+		if existing == 0 {
+			if err := syncRecipeIngredientsTx(tx, 0, recipe.id, recipe.names); err != nil {
 				return err
 			}
 		}
@@ -237,8 +271,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 }
 
 func migrateAccountScopedConstraints(db *sql.DB) error {
+	// Older databases used version 2 for either ingredient quantities or
+	// account constraints. Version 4 records that the account rebuild ran.
 	var migrated int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=2`).Scan(&migrated); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=4`).Scan(&migrated); err != nil {
 		return err
 	}
 	if migrated != 0 {
@@ -286,7 +322,7 @@ func migrateAccountScopedConstraints(db *sql.DB) error {
 			`INSERT INTO pantry_items_rebuild(account_id, ingredient_id, quantity, unit) SELECT account_id, ingredient_id, quantity, unit FROM pantry_items`,
 			`DROP TABLE pantry_items`,
 			`ALTER TABLE pantry_items_rebuild RENAME TO pantry_items`,
-			`INSERT INTO schema_migrations(version) VALUES(2)`,
+			`INSERT INTO schema_migrations(version) VALUES(4)`,
 		}
 		for _, statement := range statements {
 			if _, err := tx.Exec(statement); err != nil {
@@ -594,7 +630,7 @@ func (r *SQLiteRepository) CreateRecipeForAccount(accountID int64, recipe Recipe
 		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`INSERT INTO recipes(account_id, name, ingredients, instructions, category, tags, dietary) VALUES (?, ?, ?, ?, ?, ?, ?)`, accountID, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary)
+	result, err := tx.Exec(`INSERT INTO recipes(account_id, name, ingredients, instructions, category, tags, dietary, description, prep_time_minutes, difficulty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, accountID, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, recipe.Description, recipe.PrepTimeMinutes, recipe.Difficulty)
 	if err != nil {
 		return Recipe{}, err
 	}
@@ -609,25 +645,23 @@ func (r *SQLiteRepository) CreateRecipeForAccount(accountID int64, recipe Recipe
 	return recipe, tx.Commit()
 }
 
+const recipeSelect = `SELECT recipe_id, name, ingredients, instructions, category, tags, dietary,
+description, prep_time_minutes, difficulty FROM recipes`
+
 func (r *SQLiteRepository) ListRecipes() ([]Recipe, error) {
 	return r.ListRecipesForAccount(0)
 }
 
 func (r *SQLiteRepository) ListRecipesForAccount(accountID int64) ([]Recipe, error) {
-	rows, err := r.db.Query(`SELECT recipe_id, name, ingredients, instructions, category, tags, dietary FROM recipes WHERE account_id=? ORDER BY recipe_id`, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []Recipe{}
-	for rows.Next() {
-		recipe, err := scanRecipe(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, recipe)
-	}
-	return result, rows.Err()
+	return r.FilterRecipesForAccount(accountID, RecipeFilter{})
+}
+
+func (r *SQLiteRepository) FilterRecipes(filter RecipeFilter) ([]Recipe, error) {
+	return r.FilterRecipesForAccount(0, filter)
+}
+
+func (r *SQLiteRepository) FilterRecipesForAccount(accountID int64, filter RecipeFilter) ([]Recipe, error) {
+	return r.queryRecipes(accountID, nil, filter)
 }
 
 func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
@@ -635,7 +669,7 @@ func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
 }
 
 func (r *SQLiteRepository) GetRecipeForAccount(accountID int64, id int) (Recipe, error) {
-	recipe, err := scanRecipe(r.db.QueryRow(`SELECT recipe_id, name, ingredients, instructions, category, tags, dietary FROM recipes WHERE account_id=? AND recipe_id=?`, accountID, id))
+	recipe, err := scanRecipe(r.db.QueryRow(recipeSelect+` WHERE account_id=? AND recipe_id=?`, accountID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Recipe{}, ErrRecipeNotFound
 	}
@@ -670,7 +704,7 @@ func (r *SQLiteRepository) UpdateRecipeForAccount(accountID int64, recipe Recipe
 		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`UPDATE recipes SET name=?, ingredients=?, instructions=?, category=?, tags=?, dietary=? WHERE account_id=? AND recipe_id=?`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, accountID, recipe.ID)
+	result, err := tx.Exec(`UPDATE recipes SET name=?, ingredients=?, instructions=?, category=?, tags=?, dietary=?, description=?, prep_time_minutes=?, difficulty=? WHERE account_id=? AND recipe_id=?`, strings.TrimSpace(recipe.Name), string(ingredients), string(instructions), recipe.Category, recipe.Tags, recipe.Dietary, recipe.Description, recipe.PrepTimeMinutes, recipe.Difficulty, accountID, recipe.ID)
 	if err != nil {
 		return Recipe{}, err
 	}
@@ -714,19 +748,49 @@ func (r *SQLiteRepository) SearchRecipes(query string) ([]Recipe, error) {
 }
 
 func (r *SQLiteRepository) SearchRecipesForAccount(accountID int64, query string) ([]Recipe, error) {
+	return r.SearchRecipesWithFilterForAccount(accountID, query, RecipeFilter{})
+}
+
+func (r *SQLiteRepository) SearchRecipesWithFilter(query string, filter RecipeFilter) ([]Recipe, error) {
+	return r.SearchRecipesWithFilterForAccount(0, query, filter)
+}
+
+func (r *SQLiteRepository) SearchRecipesWithFilterForAccount(accountID int64, query string, filter RecipeFilter) ([]Recipe, error) {
 	keywords := strings.Fields(strings.ToLower(query))
-	if len(keywords) == 0 {
+	if len(keywords) == 0 && filter == (RecipeFilter{}) {
 		return []Recipe{}, nil
 	}
-	conditions := make([]string, len(keywords))
-	args := make([]any, len(keywords))
-	for i, keyword := range keywords {
-		conditions[i] = `lower(name || ' ' || ingredients || ' ' || instructions || ' ' || category || ' ' || tags || ' ' || dietary) LIKE ?`
-		args[i] = "%" + keyword + "%"
+	return r.queryRecipes(accountID, keywords, filter)
+}
+
+func (r *SQLiteRepository) queryRecipes(accountID int64, keywords []string, filter RecipeFilter) ([]Recipe, error) {
+	if err := filter.Validate(); err != nil {
+		return nil, err
 	}
-	querySQL := `SELECT recipe_id, name, ingredients, instructions, category, tags, dietary FROM recipes WHERE account_id=? AND (` + strings.Join(conditions, " OR ") + `) ORDER BY recipe_id`
-	args = append([]any{accountID}, args...)
-	rows, err := r.db.Query(querySQL, args...)
+	conditions := []string{"account_id=?"}
+	args := []any{accountID}
+	if len(keywords) > 0 {
+		matches := make([]string, len(keywords))
+		for i, keyword := range keywords {
+			matches[i] = `lower(name || ' ' || ingredients || ' ' || instructions || ' ' || category || ' ' || tags || ' ' || dietary) LIKE ?`
+			args = append(args, "%"+keyword+"%")
+		}
+		conditions = append(conditions, "("+strings.Join(matches, " OR ")+")")
+	}
+	if filter.MinPrepTimeMinutes != nil {
+		conditions = append(conditions, "prep_time_minutes >= ?")
+		args = append(args, *filter.MinPrepTimeMinutes)
+	}
+	if filter.MaxPrepTimeMinutes != nil {
+		conditions = append(conditions, "prep_time_minutes <= ?")
+		args = append(args, *filter.MaxPrepTimeMinutes)
+	}
+	if filter.Difficulty != "" {
+		conditions = append(conditions, "difficulty = ?")
+		args = append(args, filter.Difficulty)
+	}
+	query := recipeSelect + " WHERE " + strings.Join(conditions, " AND ")
+	rows, err := r.db.Query(query+" ORDER BY recipe_id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +941,7 @@ type scanner interface{ Scan(...any) error }
 func scanRecipe(row scanner) (Recipe, error) {
 	var recipe Recipe
 	var ingredients, instructions string
-	if err := row.Scan(&recipe.ID, &recipe.Name, &ingredients, &instructions, &recipe.Category, &recipe.Tags, &recipe.Dietary); err != nil {
+	if err := row.Scan(&recipe.ID, &recipe.Name, &ingredients, &instructions, &recipe.Category, &recipe.Tags, &recipe.Dietary, &recipe.Description, &recipe.PrepTimeMinutes, &recipe.Difficulty); err != nil {
 		return Recipe{}, err
 	}
 	if err := json.Unmarshal([]byte(ingredients), &recipe.Ingredients); err != nil {

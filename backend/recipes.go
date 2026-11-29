@@ -13,9 +13,43 @@ var (
 	ErrPantryUnitMismatch = errors.New("pantry item already uses a different unit")
 )
 
+type RecipeDifficulty string
+
+func (d RecipeDifficulty) Valid() bool {
+	return d == "easy" || d == "medium" || d == "hard"
+}
+
+type RecipeFilter struct {
+	MinPrepTimeMinutes *int
+	MaxPrepTimeMinutes *int
+	Difficulty         RecipeDifficulty
+}
+
+func (f RecipeFilter) Validate() error {
+	for _, minutes := range []*int{f.MinPrepTimeMinutes, f.MaxPrepTimeMinutes} {
+		if minutes != nil && *minutes < 0 {
+			return errors.New("preparation time must be non-negative")
+		}
+	}
+	if f.MinPrepTimeMinutes != nil && f.MaxPrepTimeMinutes != nil && *f.MinPrepTimeMinutes > *f.MaxPrepTimeMinutes {
+		return errors.New("minimum preparation time must not exceed maximum")
+	}
+	return validateRecipeDifficulty(f.Difficulty)
+}
+
+func validateRecipeDifficulty(d RecipeDifficulty) error {
+	if d != "" && !d.Valid() {
+		return errors.New("difficulty must be easy, medium, or hard")
+	}
+	return nil
+}
+
 // Recipe is the application model for a saved recipe. Persistence is handled
 // by SQLiteRepository, keeping SQL concerns out of the model.
 type Recipe struct {
+	Description           string                  `json:"description,omitempty"`
+	PrepTimeMinutes       *int                    `json:"prep_time_minutes,omitempty"`
+	Difficulty            RecipeDifficulty        `json:"difficulty,omitempty"`
 	Category              string                  `json:"category,omitempty"`
 	Tags                  string                  `json:"tags,omitempty"`
 	Dietary               string                  `json:"dietary,omitempty"`
@@ -106,6 +140,12 @@ func (r *Recipe) prepareStructuredIngredients() {
 }
 
 func (r Recipe) Validate() error {
+	if r.PrepTimeMinutes != nil && *r.PrepTimeMinutes < 0 {
+		return errors.New("preparation time must be non-negative")
+	}
+	if err := validateRecipeDifficulty(r.Difficulty); err != nil {
+		return err
+	}
 	if len(r.Category) > 100 || len(r.Tags) > 500 || len(r.Dietary) > 500 {
 		return errors.New("recipe labels are too long")
 	}

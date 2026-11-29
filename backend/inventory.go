@@ -33,16 +33,17 @@ func syncRecipeIngredientsTx(tx *sql.Tx, accountID int64, recipeID int, names []
 	if exists == 0 {
 		return ErrRecipeNotFound
 	}
-	var err error
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		if _, err = tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (?,?)`, accountID, name); err != nil {
+	parsedLines := parseRecipeIngredientLines(names)
+	for _, line := range parsedLines {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ingredients(account_id,name) VALUES (?,?)`, accountID, line.name); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO recipe_ingredients(recipe_id, ingredient_id) SELECT ?, ingredient_id FROM ingredients WHERE account_id=? AND name=? ON CONFLICT(recipe_id, ingredient_id) DO NOTHING`, recipeID, accountID, name); err != nil {
+		if _, err := tx.Exec(`INSERT INTO recipe_ingredients(recipe_id,ingredient_id,quantity,unit)
+			SELECT ?,ingredient_id,?,? FROM ingredients WHERE account_id=? AND name=? COLLATE NOCASE
+			ON CONFLICT(recipe_id,ingredient_id) DO UPDATE SET
+				quantity=COALESCE(excluded.quantity,recipe_ingredients.quantity),
+				unit=COALESCE(excluded.unit,recipe_ingredients.unit)`,
+			recipeID, line.quantity, line.unit, accountID, line.name); err != nil {
 			return err
 		}
 	}
@@ -70,8 +71,8 @@ func syncRecipeIngredientsTx(tx *sql.Tx, accountID int64, recipeID int, names []
 	}
 	rows.Close()
 	keep := map[string]bool{}
-	for _, n := range names {
-		keep[strings.ToLower(strings.TrimSpace(n))] = true
+	for _, line := range parsedLines {
+		keep[strings.ToLower(line.name)] = true
 	}
 	for _, a := range all {
 		if !keep[strings.ToLower(a.name)] {
