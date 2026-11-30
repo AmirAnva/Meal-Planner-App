@@ -60,6 +60,21 @@ cd frontend
 npm run build
 ```
 
+### Browser end-to-end tests
+
+With Node.js and Go installed, run:
+
+```sh
+cd frontend
+npm ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
+SQLite. The CI workflow installs Chromium and its Linux dependencies and
+uploads Playwright traces when a test fails.
+
 ## API endpoints
 
 | Method | Endpoint | Description |
