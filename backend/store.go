@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,30 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
+
+func normalizeIngredientSearchName(name string) string {
+	// Use the smallest rune in each Unicode case-folding cycle as its key.
+	return strings.Map(func(r rune) rune {
+		key := r
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			if folded < key {
+				key = folded
+			}
+		}
+		return key
+	}, strings.TrimSpace(name))
+}
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("normalize_ingredient_search_name", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			return normalizeIngredientSearchName(args[0].(string)), nil
+		})
+}
 
 var (
 	ErrRecipeNotFound  = errors.New("recipe not found")
@@ -757,7 +779,7 @@ func (r *SQLiteRepository) SearchRecipesWithFilter(query string, filter RecipeFi
 
 func (r *SQLiteRepository) SearchRecipesWithFilterForAccount(accountID int64, query string, filter RecipeFilter) ([]Recipe, error) {
 	keywords := strings.Fields(strings.ToLower(query))
-	if len(keywords) == 0 && filter == (RecipeFilter{}) {
+	if len(keywords) == 0 && filter.empty() {
 		return []Recipe{}, nil
 	}
 	return r.queryRecipes(accountID, keywords, filter)
@@ -788,6 +810,36 @@ func (r *SQLiteRepository) queryRecipes(accountID int64, keywords []string, filt
 	if filter.Difficulty != "" {
 		conditions = append(conditions, "difficulty = ?")
 		args = append(args, filter.Difficulty)
+	}
+	if filter.PantryOnly {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM recipe_ingredients ri WHERE ri.recipe_id = recipes.recipe_id
+		)`, `NOT EXISTS (
+			SELECT 1 FROM recipe_ingredients ri
+			WHERE ri.recipe_id = recipes.recipe_id AND NOT EXISTS (
+				SELECT 1 FROM pantry_items pi
+				WHERE pi.account_id = recipes.account_id
+					AND pi.ingredient_id = ri.ingredient_id AND pi.quantity > 0
+			)
+		)`)
+	}
+	if len(filter.IngredientNames) > 0 {
+		names, err := json.Marshal(filter.IngredientNames)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, `NOT EXISTS (
+			SELECT 1 FROM (
+				SELECT DISTINCT normalize_ingredient_search_name(value) AS name FROM json_each(?)
+			) requested
+			WHERE NOT EXISTS (
+				SELECT 1 FROM recipe_ingredients ri
+				JOIN ingredients i ON i.ingredient_id = ri.ingredient_id
+				WHERE ri.recipe_id = recipes.recipe_id AND i.account_id = recipes.account_id
+					AND normalize_ingredient_search_name(i.name) = requested.name
+			)
+		)`)
+		args = append(args, string(names))
 	}
 	query := recipeSelect + " WHERE " + strings.Join(conditions, " AND ")
 	rows, err := r.db.Query(query+" ORDER BY recipe_id", args...)
