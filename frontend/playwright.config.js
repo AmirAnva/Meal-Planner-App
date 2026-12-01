@@ -7,6 +7,7 @@ export default defineConfig({
     {
       command: 'go run . -port 18080 -database :memory:',
       cwd: '../backend',
+      env: { MEAL_PLANNER_AI_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64') },
       url: 'http://127.0.0.1:18080/api/recipes',
       timeout: 120_000,
     },

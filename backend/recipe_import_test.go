@@ -277,13 +277,12 @@ func TestAISettingsKeyLifecycleAndIsolation(t *testing.T) {
 	}
 	importTestRequest(t, api, other, "DELETE", testAISettingsPath, "", 204)
 	check("GET", "", true)
-	check("PUT", `{"base_url":"https://other.example/v1","model":"mock"}`, true)
-	result = importTestRequest(t, api, cookie, "POST", testAISettingsPath+"/test", "", 502)
-	if !strings.Contains(result, "unavailable for this provider") {
-		t.Fatalf("unexpected provider hostname change response: %s", result)
-	}
-	check("PUT", "{"+settings+"}", true)
-	readKey("second-secret")
+	check("PUT", `{"base_url":"https://example.com/new/v1","model":"mock"}`, false)
+	check("PUT", "{"+settings+"}", false)
+	check("PUT", "{"+settings+`,"api_key":"second-secret"}`, true)
+	check("PUT", `{"base_url":"https://other.example/v1","model":"mock","api_key":"new-secret"}`, true)
+	check("PUT", "{"+settings+"}", false)
+	check("PUT", "{"+settings+`,"api_key":"second-secret"}`, true)
 
 	plaintext := httptest.NewRequest("PUT", testAISettingsPath, strings.NewReader("{"+settings+`,"api_key":"plaintext-secret"}`))
 	plaintext.AddCookie(cookie)
@@ -334,4 +333,62 @@ func TestRecipeImportSSRFProtection(t *testing.T) {
 	defer server.Close()
 	routeImportTestHost(api.pageClient, server)
 	importTestRequest(t, api, nil, "POST", testImportPath, `{"source":"url","url":"http://example.com/redirect"}`, 502)
+}
+
+func TestAIKeySubmissionBehindProxy(t *testing.T) {
+	api := newImportTestAPI(t)
+	req := httptest.NewRequest("PUT", "http://meal-planner.example/api/account/ai-settings", nil)
+	req.Header.Set("Origin", "https://meal-planner.example")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if api.secureAIKeyRequest(req) {
+		t.Fatal("accepted a forwarded protocol without proxy trust")
+	}
+	api.trustLoopbackProxy = true
+	if api.secureAIKeyRequest(req) {
+		t.Fatal("accepted a forwarded protocol from a non-loopback peer")
+	}
+	req.RemoteAddr = "127.0.0.1:12345"
+	if !api.secureAIKeyRequest(req) {
+		t.Fatal("rejected HTTPS from the trusted loopback proxy")
+	}
+	req.Header.Set("X-Forwarded-Proto", "http")
+	if api.secureAIKeyRequest(req) {
+		t.Fatal("accepted plaintext through the trusted proxy")
+	}
+	req.Host = "localhost:8080"
+	req.Header.Del("Origin")
+	if api.secureAIKeyRequest(req) {
+		t.Fatal("allowed a plaintext forwarded request to use the development exception")
+	}
+	req.Header.Del("X-Forwarded-Proto")
+	req.Header.Set("Origin", "http://localhost:5173")
+	if !api.secureAIKeyRequest(req) {
+		t.Fatal("rejected Vite on loopback")
+	}
+}
+
+func TestOptInLoopbackAIProvider(t *testing.T) {
+	api := newImportTestAPI(t)
+	_, cookie := importTestAccount(t, api, "Local")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer local-mock-key" {
+			t.Error("unexpected local provider request")
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer provider.Close()
+
+	baseURL := provider.URL + "/v1"
+	settings := `{"base_url":"` + baseURL + `","model":"mock","api_key":"local-mock-key"}`
+	importTestRequest(t, api, cookie, "PUT", testAISettingsPath, settings, 400)
+	local := localAIProviderURL(baseURL)
+	if local == nil {
+		t.Fatal("loopback configuration was rejected")
+	}
+	api.localProviderURL = local.String()
+	api.localProviderClient = localAIProviderClient(local)
+	importTestRequest(t, api, cookie, "PUT", testAISettingsPath, settings, 200)
+	importTestRequest(t, api, cookie, "POST", testAISettingsPath+"/test", "", 204)
+	importTestRequest(t, api, cookie, "PUT", testAISettingsPath, strings.Replace(settings, "/v1", "/different", 1), 400)
+	importTestRequest(t, api, cookie, "POST", testImportPath, `{"source":"url","url":"`+baseURL+`"}`, 400)
 }

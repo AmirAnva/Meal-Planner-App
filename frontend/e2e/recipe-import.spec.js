@@ -68,11 +68,17 @@ test('saves provider settings and explains when text import needs a provider', a
   await profileButton.click();
   await settings.getByLabel('Base URL').fill('https://example.com/v1');
   await settings.getByLabel('Model name').fill('recipe-model');
+  await settings.getByLabel('API key', { exact: true }).fill('playwright-fake-key');
   await settings.getByRole('button', { name: 'Save AI Settings' }).click();
   await expect(settings.getByRole('status')).toHaveText('AI settings saved.');
   await page.reload();
   await profileButton.click();
   await expect(settings.getByLabel('Base URL')).toHaveValue('https://example.com/v1');
   await expect(settings.getByLabel('Model name')).toHaveValue('recipe-model');
-  await expect(settings.getByLabel('API key')).toBeEmpty();
+  await expect(settings.getByLabel('API key', { exact: true })).toBeEmpty();
+  const deleteKey = settings.getByRole('button', { name: 'Delete Key' });
+  await expect(deleteKey).toBeVisible();
+  await settings.getByLabel('Base URL').fill('https://example.com/new/v1');
+  await settings.getByRole('button', { name: 'Save AI Settings' }).click();
+  await expect(deleteKey).toBeHidden();
 });

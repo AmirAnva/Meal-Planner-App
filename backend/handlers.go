@@ -13,19 +13,28 @@ import (
 )
 
 type API struct {
-	store          *SQLiteRepository
-	aiCipher       cipher.AEAD
-	pageClient     *http.Client
-	providerClient *http.Client
+	store               *SQLiteRepository
+	aiCipher            cipher.AEAD
+	pageClient          *http.Client
+	providerClient      *http.Client
+	localProviderURL    string
+	localProviderClient *http.Client
+	trustLoopbackProxy  bool
 }
 
 func NewAPI(store *SQLiteRepository) http.Handler {
-	return newAPIHandler(&API{
-		store:          store,
-		aiCipher:       aiKeyCipher(os.Getenv("MEAL_PLANNER_AI_ENCRYPTION_KEY")),
-		pageClient:     importHTTPClient(12*time.Second, true),
-		providerClient: importHTTPClient(30*time.Second, false),
-	})
+	api := &API{
+		store:              store,
+		aiCipher:           aiKeyCipher(os.Getenv("MEAL_PLANNER_AI_ENCRYPTION_KEY")),
+		pageClient:         importHTTPClient(12*time.Second, true),
+		providerClient:     importHTTPClient(30*time.Second, false),
+		trustLoopbackProxy: os.Getenv("MEAL_PLANNER_TRUST_LOOPBACK_PROXY") == "true",
+	}
+	if local := localAIProviderURL(os.Getenv("MEAL_PLANNER_LOCAL_AI_BASE_URL")); local != nil {
+		api.localProviderURL = local.String()
+		api.localProviderClient = localAIProviderClient(local)
+	}
+	return newAPIHandler(api)
 }
 
 func newAPIHandler(api *API) http.Handler {

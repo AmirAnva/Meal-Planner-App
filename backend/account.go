@@ -238,7 +238,7 @@ func (api *API) logoutAccount(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/api",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   api.secureAccountRequest(r),
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 	})
@@ -291,7 +291,7 @@ func (api *API) startAccountSession(w http.ResponseWriter, r *http.Request, acco
 		Path:     "/api",
 		Expires:  expiresAt,
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   api.secureAccountRequest(r),
 		SameSite: http.SameSiteStrictMode,
 	})
 	return nil

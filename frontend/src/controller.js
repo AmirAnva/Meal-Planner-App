@@ -1731,7 +1731,7 @@ function renderAISettings(settings) {
   aiModel.value = settings.model || '';
   aiKey.value = '';
   aiKeyState.textContent = settings.api_key_configured
-    ? 'Key saved. Leave blank to keep it or enter a replacement.'
+    ? 'Key saved. Changing the Base URL clears it unless you enter a new key.'
     : 'No key saved. You can leave this blank if your provider allows it.';
   aiDeleteKey.hidden = !settings.api_key_configured;
 }

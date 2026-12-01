@@ -34,8 +34,8 @@ func (api *API) chatCompletion(ctx context.Context, accountID int64, system, tex
 	if settings.BaseURL == "" || settings.Model == "" {
 		return "", errProviderRequired
 	}
-	endpoint, err := importURL(settings.BaseURL + "/chat/completions")
-	if err != nil || endpoint.Scheme != "https" {
+	endpoint, client, err := api.providerEndpoint(settings.BaseURL)
+	if err != nil {
 		return "", errors.New("saved AI provider URL is invalid")
 	}
 	var key []byte
@@ -61,7 +61,7 @@ func (api *API) chatCompletion(ctx context.Context, accountID int64, system, tex
 	if err != nil {
 		return "", errors.New("could not prepare AI provider request")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String()+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return "", errors.New("could not prepare AI provider request")
 	}
@@ -69,7 +69,7 @@ func (api *API) chatCompletion(ctx context.Context, accountID int64, system, tex
 	if len(key) != 0 {
 		req.Header.Set("Authorization", "Bearer "+string(key))
 	}
-	resp, err := api.providerClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		if importTimeout(err) {
 			return "", errors.New("AI provider request timed out")

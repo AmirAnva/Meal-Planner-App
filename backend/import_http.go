@@ -113,3 +113,54 @@ func readImportBody(body io.Reader, limit int64) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// The administrator may opt in to one HTTP endpoint on the loopback interface.
+func localAIProviderURL(raw string) *url.URL {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		u.Fragment != "" || !loopbackHost(u.Hostname()) {
+		return nil
+	}
+	return trimProviderURL(u)
+}
+
+func trimProviderURL(u *url.URL) *url.URL {
+	if escaped := u.EscapedPath(); strings.HasSuffix(escaped, "/") {
+		u.RawPath = strings.TrimRight(escaped, "/")
+		u.Path, _ = url.PathUnescape(u.RawPath)
+	}
+	return u
+}
+
+func (api *API) providerEndpoint(raw string) (*url.URL, *http.Client, error) {
+	if api.localProviderURL != "" {
+		if local := localAIProviderURL(raw); local != nil && local.String() == api.localProviderURL {
+			return local, api.localProviderClient, nil
+		}
+	}
+	u, err := importURL(raw)
+	if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.ForceQuery {
+		return nil, nil, errors.New("provider URL is invalid")
+	}
+	return trimProviderURL(u), api.providerClient, nil
+}
+
+func localAIProviderClient(endpoint *url.URL) *http.Client {
+	client := importHTTPClient(30*time.Second, false)
+	transport := client.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		port := endpoint.Port()
+		if port == "" {
+			port = "80"
+		}
+		dialer := net.Dialer{Timeout: 5 * time.Second}
+		if strings.EqualFold(endpoint.Hostname(), "localhost") {
+			if conn, err := dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port)); err == nil {
+				return conn, nil
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort("::1", port))
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(endpoint.Hostname(), port))
+	}
+	return client
+}

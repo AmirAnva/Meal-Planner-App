@@ -58,9 +58,9 @@ usable JSON-LD require a signed-in account with an OpenAI-compatible provider.
 Add the provider's public HTTPS base URL (including any prefix such as `/v1`),
 model name, and optional API key in **Account & Preferences → AI Provider
 Settings**. Save the settings before testing the connection. AI imports send
-the recipe text to that provider. A blank key field keeps your saved key.
-Enter a new key to replace it or select **Delete Key** to remove it. A saved
-key can only be used with the hostname it was saved for.
+the recipe text to that provider. A blank key field keeps your saved key when the Base URL stays the same.
+Changing the Base URL clears the old key. Enter a new key on the same save
+to configure the new provider, or select **Delete Key** to remove it.
 
 ### AI key storage and production HTTPS
 
@@ -76,6 +76,20 @@ that need no provider key remain available.
 Serve the app over HTTPS in production and route same-origin `/api` requests
 directly to the Go API over HTTPS. The backend supports
 `-tls-cert /path/to/fullchain.pem -tls-key /path/to/privkey.pem` for TLS.
+If a same-host reverse proxy terminates TLS, set
+`MEAL_PLANNER_TRUST_LOOPBACK_PROXY=true` on the backend. Configure the proxy
+to overwrite `X-Forwarded-Proto` with the actual client protocol and connect
+to the Go API over loopback. The API trusts this header only from loopback
+peers with the setting enabled.
+
+For local development with a loopback provider such as llama-swap, set
+`MEAL_PLANNER_LOCAL_AI_BASE_URL=http://localhost:8080/v1` on the backend before
+starting it. Configure the same Base URL in Account Settings. Run the Go API
+on a different port, for example `go run . -port 18080`, and point Vite at it
+with `MEAL_PLANNER_API_TARGET=http://localhost:18080 npm run dev`. The exception
+allows only that exact provider URL. Webpage import still requires a public
+destination.
+
 Keep request bodies out of production access logs. The frontend sends provider
 keys only in the save request and settings responses report whether a key exists.
 

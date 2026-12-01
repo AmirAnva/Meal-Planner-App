@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -68,7 +69,11 @@ func (r *SQLiteRepository) saveAISettings(accountID int64, input aiSettingsInput
 	err := r.db.QueryRow(`INSERT INTO account_ai_settings (account_id, base_url, model, encrypted_key)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(account_id) DO UPDATE SET base_url = excluded.base_url, model = excluded.model,
-		encrypted_key = CASE WHEN ? THEN NULL ELSE coalesce(excluded.encrypted_key, account_ai_settings.encrypted_key) END
+		encrypted_key = CASE
+		  WHEN ? THEN NULL
+		  WHEN excluded.encrypted_key IS NOT NULL OR account_ai_settings.base_url <> excluded.base_url THEN excluded.encrypted_key
+		  ELSE account_ai_settings.encrypted_key
+		END
 		RETURNING base_url, model, encrypted_key IS NOT NULL`,
 		accountID, input.BaseURL, input.Model, key, input.DeleteAPIKey).
 		Scan(&settings.BaseURL, &settings.Model, &settings.APIKeyConfigured)
@@ -123,14 +128,14 @@ func (api *API) saveAISettings(w http.ResponseWriter, r *http.Request, accountID
 	if !decodeImportRequest(w, r, 16<<10, &input) {
 		return
 	}
-	hostname, err := validateAISettings(&input)
+	hostname, err := api.validateAISettings(&input)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var encrypted []byte
 	if input.APIKey != "" {
-		if !secureAIKeyRequest(r) {
+		if !api.secureAIKeyRequest(r) {
 			writeError(w, http.StatusBadRequest, "saving an API key requires HTTPS")
 			return
 		}
@@ -153,35 +158,53 @@ func (api *API) saveAISettings(w http.ResponseWriter, r *http.Request, accountID
 	writeJSON(w, http.StatusOK, settings)
 }
 
-// Allow the local Vite development proxy to use HTTP. Production connections
-// reach the Go TLS listener directly without trusting forwarded headers.
-func secureAIKeyRequest(r *http.Request) bool {
+func (api *API) secureAIKeyRequest(r *http.Request) bool {
+	if api.secureAccountRequest(r) {
+		return true
+	}
+	if !loopbackPeer(r) || !loopbackHost(r.Host) ||
+		api.trustLoopbackProxy && len(r.Header.Values("X-Forwarded-Proto")) != 0 {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		return err == nil && u.Scheme == "http" && loopbackHost(u.Host)
+	}
+	return true
+}
+
+func (api *API) secureAccountRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	return api.trustLoopbackProxy && loopbackPeer(r) &&
+		len(r.Header.Values("X-Forwarded-Proto")) == 1 && r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func loopbackPeer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
 	}
-	remote, err := netip.ParseAddr(remoteHost)
-	if err != nil || !remote.Unmap().IsLoopback() {
-		return false
-	}
-	host := r.Host
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
+func loopbackHost(host string) bool {
 	if hostname, _, err := net.SplitHostPort(host); err == nil {
 		host = hostname
 	}
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
-	address, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil && address.Unmap().IsLoopback()
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && ip.Unmap().IsLoopback()
 }
 
-func validateAISettings(input *aiSettingsInput) (string, error) {
-	u, err := importURL(input.BaseURL)
-	if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.ForceQuery || len(input.BaseURL) > 2048 {
-		return "", errors.New("enter a public HTTPS provider base URL without a query string")
+func (api *API) validateAISettings(input *aiSettingsInput) (string, error) {
+	u, _, err := api.providerEndpoint(input.BaseURL)
+	if err != nil || len(input.BaseURL) > 2048 {
+		return "", errors.New("enter a public HTTPS provider base URL or the configured local provider URL")
 	}
 	input.BaseURL = strings.TrimRight(u.String(), "/")
 	input.Model = strings.TrimSpace(input.Model)
