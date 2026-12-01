@@ -1,27 +1,45 @@
 package main
 
 import (
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type API struct {
-	store *SQLiteRepository
+	store          *SQLiteRepository
+	aiCipher       cipher.AEAD
+	pageClient     *http.Client
+	providerClient *http.Client
 }
 
 func NewAPI(store *SQLiteRepository) http.Handler {
-	api := &API{store: store}
+	return newAPIHandler(&API{
+		store:          store,
+		aiCipher:       aiKeyCipher(os.Getenv("MEAL_PLANNER_AI_ENCRYPTION_KEY")),
+		pageClient:     importHTTPClient(12*time.Second, true),
+		providerClient: importHTTPClient(30*time.Second, false),
+	})
+}
+
+func newAPIHandler(api *API) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/accounts", api.registerAccount)
 	mux.HandleFunc("POST /api/accounts/login", api.loginAccount)
 	mux.HandleFunc("POST /api/accounts/logout", api.logoutAccount)
 	mux.HandleFunc("GET /api/account", api.getAccountProfile)
 	mux.HandleFunc("PUT /api/account", api.updateAccountProfile)
+	mux.HandleFunc("GET /api/account/ai-settings", api.handleAISettings)
+	mux.HandleFunc("PUT /api/account/ai-settings", api.handleAISettings)
+	mux.HandleFunc("DELETE /api/account/ai-settings", api.handleAISettings)
+	mux.HandleFunc("POST /api/account/ai-settings/test", api.testAISettings)
+	mux.HandleFunc("POST /api/recipes/import", api.importRecipe)
 	mux.HandleFunc("GET /api/recipes", api.listRecipes)
 	mux.HandleFunc("GET /api/recipes/search", api.searchRecipes)
 	mux.HandleFunc("POST /api/recipes", api.createRecipe)

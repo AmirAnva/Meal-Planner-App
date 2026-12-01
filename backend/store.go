@@ -140,6 +140,12 @@ CREATE TABLE IF NOT EXISTS accounts (
   dietary_restrictions TEXT NOT NULL DEFAULT '[]',
   typical_servings INTEGER NOT NULL CHECK (typical_servings BETWEEN 1 AND 20)
 );
+CREATE TABLE IF NOT EXISTS account_ai_settings (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE,
+  base_url TEXT NOT NULL,
+  model TEXT NOT NULL,
+  encrypted_key BLOB
+);
 CREATE TABLE IF NOT EXISTS account_sessions (
   token_hash TEXT PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
