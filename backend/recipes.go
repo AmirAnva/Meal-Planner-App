@@ -24,6 +24,12 @@ type RecipeFilter struct {
 	MaxPrepTimeMinutes *int
 	Difficulty         RecipeDifficulty
 	PantryOnly         bool
+	IngredientNames    []string
+}
+
+func (f RecipeFilter) empty() bool {
+	return f.MinPrepTimeMinutes == nil && f.MaxPrepTimeMinutes == nil &&
+		f.Difficulty == "" && !f.PantryOnly && len(f.IngredientNames) == 0
 }
 
 func (f RecipeFilter) Validate() error {
