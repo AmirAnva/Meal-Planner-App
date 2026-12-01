@@ -438,7 +438,9 @@ body {
   transition: opacity .25s, transform .25s;
   pointer-events: none;
   z-index: 999;
-  white-space: nowrap;
+  max-width: min(92vw, 520px);
+  text-align: center;
+  line-height: 1.4;
 }
 .toast.show {
   opacity: 1;
@@ -1626,4 +1628,165 @@ body {
   .grocery-item { flex-wrap: wrap; gap: .4rem; padding: .65rem; }
   .grocery-item-left { flex-wrap: wrap; gap: .4rem; }
   .grocery-item-actions { margin-left: auto; gap: .6rem; }
+}
+
+/* Navbar account & profile controls */
+.nav-account {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex-shrink: 0;
+}
+.nav-profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .25rem .75rem .25rem .3rem;
+  border-radius: 999px;
+  border: 1.5px solid #d5e5d6;
+  background: #f6fbf6;
+  color: #1f2937;
+  font-size: .88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.nav-profile-btn:hover {
+  background: #eaf6ea;
+  border-color: #2e7d32;
+}
+.nav-profile-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #2e7d32;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: .82rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.nav-profile-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .navbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: .65rem 1rem;
+    gap: .65rem;
+  }
+  .nav-links {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+  }
+  .nav-item.active::after {
+    bottom: -6px;
+  }
+}
+
+/* Recipe description & metadata */
+.card-description {
+  margin-top: .45rem;
+  font-size: .86rem;
+  line-height: 1.45;
+  color: #555;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.difficulty-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.difficulty-easy { background: #e8f5e9; color: #2e7d32; }
+.difficulty-medium { background: #fef3c7; color: #b45309; }
+.difficulty-hard { background: #fee2e2; color: #b91c1c; }
+
+.detail-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+.detail-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: .78rem;
+  font-weight: 600;
+}
+.detail-servings-hint {
+  background: #eaf6ea;
+  color: #2e7d32;
+}
+.detail-description {
+  font-size: .92rem;
+  line-height: 1.55;
+  color: #444;
+}
+
+/* Auth & Profile modals */
+.auth-mode-tabs {
+  margin-bottom: 1rem;
+  width: 100%;
+}
+.auth-mode-tabs .filter-tab {
+  flex: 1;
+  text-align: center;
+}
+.modal-profile {
+  width: min(520px, 94vw);
+}
+.profile-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-top: .5rem;
+}
+.profile-chip {
+  padding: .3rem .65rem;
+  border-radius: 999px;
+  border: 1px solid #d1d5db;
+  background: #f9fafb;
+  color: #4b5563;
+  font-size: .78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.profile-chip:hover {
+  border-color: #2e7d32;
+  color: #2e7d32;
+}
+.profile-chip.active {
+  background: #eaf6ea;
+  border-color: #2e7d32;
+  color: #2e7d32;
+}
+.profile-modal-actions {
+  justify-content: space-between;
+  align-items: center;
+}
+.btn-signout {
+  color: #dc2626;
+  border-color: #fecaca;
+}
+.btn-signout:hover {
+  background: #fef2f2;
+  border-color: #f87171;
 }
