@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"sort"
 	"strings"
 )
 
@@ -30,54 +29,6 @@ func migrateMealCompletion(db *sql.DB) error {
 		}
 	}
 	return tx.Commit()
-}
-
-type rankedRecipe struct {
-	Recipe
-	Matched int `json:"matched_ingredients"`
-	Total   int `json:"searched_ingredients"`
-}
-
-func (api *API) rankedRecipes(w http.ResponseWriter, r *http.Request) {
-	filter, err := recipeFilter(r)
-	if err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	terms := map[string]bool{}
-	for _, v := range strings.Split(r.URL.Query().Get("q"), ",") {
-		if v = normalizeIngredientSearchName(v); v != "" {
-			terms[v] = true
-		}
-	}
-	account := api.optionalAccountID(r)
-	recipes, err := api.store.FilterRecipesForAccount(account, filter)
-	if err != nil {
-		writeError(w, 500, "could not search recipes")
-		return
-	}
-	out := []rankedRecipe{}
-	for _, recipe := range recipes {
-		items, err := api.store.ListRecipeIngredientsForAccount(account, recipe.ID)
-		if err != nil {
-			writeError(w, 500, "could not search ingredients")
-			return
-		}
-		count := 0
-		for term := range terms {
-			for _, item := range items {
-				if normalizeIngredientSearchName(item.Ingredient.Name) == term {
-					count++
-					break
-				}
-			}
-		}
-		if count > 0 {
-			out = append(out, rankedRecipe{recipe, count, len(terms)})
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Matched > out[j].Matched })
-	writeJSON(w, 200, out)
 }
 
 // Read requirements and pantry in the same transaction as any deduction.

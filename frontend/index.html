@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Meal Planner – Recipes</title>
+  <title>Meal Planner – Calendar</title>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
@@ -11,14 +11,14 @@
   <!-- NAVBAR -->
   <nav class="navbar">
 
-    <a href="#" class="nav-logo" onclick="navigateTo('recipes'); return false;">
+    <a href="#" class="nav-logo" onclick="navigateTo('calendar'); return false;">
       <div class="logo-box">🥗</div>
       <span class="app-title">Meal Planner</span>
     </a>
 
     <ul class="nav-links">
       <li>
-        <a href="#" id="calendar-nav" class="nav-item" data-page="calendar" onclick="navigateTo('calendar'); return false;">
+        <a href="#" id="calendar-nav" class="nav-item active" data-page="calendar" onclick="navigateTo('calendar'); return false;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="18" rx="2"/>
             <line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/>
@@ -28,7 +28,7 @@
         </a>
       </li>
       <li>
-        <a href="#" id="recipes-nav" class="nav-item active" data-page="recipes" onclick="navigateTo('recipes'); return false;">
+        <a href="#" id="recipes-nav" class="nav-item" data-page="recipes" onclick="navigateTo('recipes'); return false;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
           </svg>
@@ -71,7 +71,7 @@
 
 
   <!-- MAIN -->
-  <main class="page-content" id="recipes-view">
+  <main class="page-content" id="recipes-view" style="display:none">
 
     <!-- Page header row -->
     <div class="page-header">
@@ -114,6 +114,7 @@
         </select>
       </label>
     </div>
+<label class="recipe-pantry-toggle"><input type="checkbox" id="recipe-pantry-filter" /> Only show recipes with ingredients in my pantry</label>
 <!-- Recipe card grid -->
     <div class="recipe-grid" id="recipe-grid"></div>
 
@@ -226,18 +227,18 @@
 
   </main>
 
-  <main class="page-content" id="calendar-view" style="display:none">
+  <main class="page-content" id="calendar-view">
 
     <!-- Calendar Month/Week Header & Navigation -->
     <div class="calendar-header-bar">
       <div>
         <h1 class="page-title">Meal Calendar</h1>
-        <p class="calendar-subtitle" id="calendar-subtitle">Click any day to view or plan meals</p>
+        <p class="calendar-subtitle" id="calendar-subtitle">Upcoming 7-day meal schedule</p>
       </div>
       <div class="calendar-nav-controls">
         <div class="filter-tabs" id="calendar-view-tabs">
-          <button type="button" class="filter-tab active" data-view="month" onclick="setCalendarMode('month')">Month</button>
-          <button type="button" class="filter-tab" data-view="week" onclick="setCalendarMode('week')">Week</button>
+          <button type="button" class="filter-tab active" data-view="week" onclick="setCalendarMode('week')">Week</button>
+          <button type="button" class="filter-tab" data-view="month" onclick="setCalendarMode('month')">Month</button>
         </div>
         <button type="button" class="btn-cal-nav" onclick="stepCalendarPeriod(-1)" title="Previous" aria-label="Previous period">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -255,7 +256,7 @@
     </div>
 
     <!-- Calendar Month Grid Card -->
-    <div class="calendar-card" id="calendar-month-card">
+    <div class="calendar-card" id="calendar-month-card" style="display:none">
       <div class="calendar-weekdays">
         <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
       </div>
@@ -265,7 +266,7 @@
     </div>
 
     <!-- Calendar 7-Day Week View -->
-    <div class="calendar-week-grid" id="calendar-week-grid" style="display:none">
+    <div class="calendar-week-grid" id="calendar-week-grid" style="display:grid">
       <!-- Rendered dynamically -->
     </div>
 

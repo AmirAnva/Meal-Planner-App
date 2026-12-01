@@ -826,33 +826,39 @@ func (r *SQLiteRepository) queryRecipes(accountID int64, keywords []string, filt
 			)
 		)`)
 	}
+	prefix := ""
+	selectSQL := recipeSelect
+	order := " ORDER BY recipe_id"
+	ranked := filter.RankIngredients && len(filter.IngredientNames) > 0
 	if len(filter.IngredientNames) > 0 {
 		names, err := json.Marshal(filter.IngredientNames)
 		if err != nil {
 			return nil, err
 		}
-		conditions = append(conditions, `NOT EXISTS (
-			SELECT 1 FROM (
-				SELECT DISTINCT normalize_ingredient_search_name(value) AS name FROM json_each(?)
-			) requested
-			WHERE NOT EXISTS (
-				SELECT 1 FROM recipe_ingredients ri
-				JOIN ingredients i ON i.ingredient_id = ri.ingredient_id
-				WHERE ri.recipe_id = recipes.recipe_id AND i.account_id = recipes.account_id
-					AND normalize_ingredient_search_name(i.name) = requested.name
-			)
-		)`)
-		args = append(args, string(names))
+		prefix = `WITH requested AS (SELECT DISTINCT normalize_ingredient_search_name(value) AS name FROM json_each(?)) `
+		args = append([]any{string(names)}, args...)
+		matched := `(SELECT COUNT(*) FROM requested WHERE EXISTS (
+    SELECT 1 FROM recipe_ingredients ri JOIN ingredients i ON i.ingredient_id = ri.ingredient_id
+    WHERE ri.recipe_id = recipes.recipe_id AND i.account_id = recipes.account_id
+    AND normalize_ingredient_search_name(i.name) = requested.name))`
+		total := `(SELECT COUNT(*) FROM requested)`
+		if ranked {
+			conditions = append(conditions, matched+" > 0")
+			selectSQL = strings.Replace(recipeSelect, " FROM recipes", ", "+matched+" AS matched_ingredients, "+total+" AS searched_ingredients FROM recipes", 1)
+			order = " ORDER BY matched_ingredients DESC, recipe_id"
+		} else {
+			conditions = append(conditions, matched+" = "+total)
+		}
 	}
-	query := recipeSelect + " WHERE " + strings.Join(conditions, " AND ")
-	rows, err := r.db.Query(query+" ORDER BY recipe_id", args...)
+	query := prefix + selectSQL + " WHERE " + strings.Join(conditions, " AND ")
+	rows, err := r.db.Query(query+order, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []Recipe{}
 	for rows.Next() {
-		recipe, err := scanRecipe(rows)
+		recipe, err := scanRecipe(rows, ranked)
 		if err != nil {
 			return nil, err
 		}
@@ -993,10 +999,14 @@ func (r *SQLiteRepository) RemoveMealForAccount(accountID int64, dayID int, meal
 
 type scanner interface{ Scan(...any) error }
 
-func scanRecipe(row scanner) (Recipe, error) {
+func scanRecipe(row scanner, ranked ...bool) (Recipe, error) {
 	var recipe Recipe
 	var ingredients, instructions string
-	if err := row.Scan(&recipe.ID, &recipe.Name, &ingredients, &instructions, &recipe.Category, &recipe.Tags, &recipe.Dietary, &recipe.Description, &recipe.PrepTimeMinutes, &recipe.Difficulty); err != nil {
+	dest := []any{&recipe.ID, &recipe.Name, &ingredients, &instructions, &recipe.Category, &recipe.Tags, &recipe.Dietary, &recipe.Description, &recipe.PrepTimeMinutes, &recipe.Difficulty}
+	if len(ranked) > 0 && ranked[0] {
+		dest = append(dest, &recipe.Matched, &recipe.Total)
+	}
+	if err := row.Scan(dest...); err != nil {
 		return Recipe{}, err
 	}
 	if err := json.Unmarshal([]byte(ingredients), &recipe.Ingredients); err != nil {

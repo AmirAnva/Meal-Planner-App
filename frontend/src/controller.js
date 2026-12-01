@@ -33,7 +33,7 @@ const pantryInFlightIds = new Set();
 let isSavingPantry      = false;
 
 // Calendar Week & Reschedule / Generate Grocery State
-let calendarMode        = 'month';
+let calendarMode        = 'week';
 let weekStartDate       = '';
 let isReschedulingMeal  = false;
 let isGeneratingGrocery = false;
@@ -225,24 +225,28 @@ async function applyRecipeSearchAndFilters() {
   const query = (document.getElementById('search-input')?.value || '').trim();
   const difficulty = document.getElementById('recipe-difficulty-filter')?.value || '';
   const prepRange = View.getPrepTimeRange(document.getElementById('recipe-prep-filter')?.value || '');
+  const pantryOnly = document.getElementById("recipe-pantry-filter")?.checked || false;
   const requestId = ++searchRequestId;
 
-  if (!query && !difficulty && !prepRange) {
+  if (!query && !difficulty && !prepRange && !pantryOnly) {
     refreshRecipeFilters();
     View.render(recipes);
     return;
   }
 
   const params = new URLSearchParams();
-  if (query) params.set('q', query);
+  const ranked = query.includes(',');
+  if (ranked) { params.set('ingredients', query); params.set('rank', 'true'); }
+  else if (query) params.set('q', query);
+  if (pantryOnly) params.set('pantry_only', 'true');
   if (difficulty) params.set('difficulty', difficulty);
   if (prepRange) {
     if (prepRange.min !== null) params.set('min_prep_time_minutes', String(prepRange.min));
     if (prepRange.max !== null) params.set('max_prep_time_minutes', String(prepRange.max));
   }
 
-  const endpoint = query
-    ? `/api/recipes/${query.includes(",") ? "ranked" : "search"}?${params.toString()}`
+  const endpoint = query && !ranked
+    ? `/api/recipes/search?${params.toString()}`
     : `/api/recipes?${params.toString()}`;
 
   try {
@@ -839,12 +843,29 @@ async function selectRecipeForMeal(recipeId) {
     const recipeName = (updated && updated.recipe && updated.recipe.name) ? updated.recipe.name : 'Recipe';
     const displayType = mealType.charAt(0).toUpperCase() + mealType.slice(1);
     View.showToast(`"${recipeName}" assigned to ${displayType}!`);
-    if (updated.pantry_notice) View.showPantryNotice(updated.pantry_notice);
+    if (updated.pantry_notice) showAssignmentPantryNotice();
   } catch (err) {
     View.showToast('Could not assign meal: ' + err.message);
   } finally {
     isSavingMeal = false;
   }
+}
+
+let assignmentPantryTimer;
+function showAssignmentPantryNotice() {
+  clearTimeout(assignmentPantryTimer);
+  View.showPantryNotice('Insufficient pantry items');
+  const notice = document.getElementById('pantry-availability-notice');
+  if (!notice) return;
+  const text = notice.querySelector('span');
+  text.replaceChildren();
+  const heading = document.createElement('strong');
+  heading.textContent = 'Insufficient pantry items';
+  const detail = document.createElement('small');
+  detail.textContent = 'Try adding the recipe to your grocery list.';
+  detail.style.display = 'block';
+  text.append(heading, detail);
+  assignmentPantryTimer = setTimeout(() => { notice.hidden = true; }, 5000);
 }
 
 const completingMeals = new Set();
@@ -857,6 +878,7 @@ async function completeCalendarMeal(id) {
     await loadCalendar();
     await loadPantryItems();
     View.showToast(result.already_completed ? "Meal already completed." : "Meal completed. Pantry updated!");
+    clearTimeout(assignmentPantryTimer);
     if (result.notices?.length) View.showPantryNotice("Some ingredients could not be fully deducted: " + result.notices.join(", "));
   } catch(err) { View.showToast("Could not complete meal: " + err.message); }
   finally { completingMeals.delete(id); }
@@ -976,7 +998,7 @@ async function submitRescheduleMeal(e) {
     await loadCalendar(currentYear, currentMonth);
     const displayType = targetType.charAt(0).toUpperCase() + targetType.slice(1);
     View.showToast(`Meal moved to ${displayType} on ${targetDate}!`);
-    if (movedMeal.pantry_notice) View.showPantryNotice(movedMeal.pantry_notice);
+    if (movedMeal.pantry_notice) showAssignmentPantryNotice();
   } catch (err) {
     if (postedToTarget) {
       View.closeRescheduleModal();
@@ -1589,4 +1611,4 @@ function refreshRecipeFilters(){
  el.replaceChildren(new Option(title,''),...vals.map(v=>new Option(v,v))); if(vals.includes(old))el.value=old;
  }
 }
-for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter','recipe-difficulty-filter','recipe-prep-filter']) document.getElementById(id)?.addEventListener('change',()=>applyRecipeSearchAndFilters());
+for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter','recipe-difficulty-filter','recipe-prep-filter','recipe-pantry-filter']) document.getElementById(id)?.addEventListener('change',()=>applyRecipeSearchAndFilters());
