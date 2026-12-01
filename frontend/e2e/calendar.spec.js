@@ -3,6 +3,8 @@ import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
 
 async function createRecipe(page, name) {
+  await page.locator('#recipes-nav').click();
+  await expect(page.locator('#recipes-view')).toBeVisible();
   await page.getByRole('button', { name: 'New Recipe' }).click();
   const form = page.locator('#modal-backdrop');
   await form.locator('#f-name').fill(name);
@@ -21,9 +23,13 @@ async function createRecipe(page, name) {
 test('assigns, persists, and removes a meal from today in the calendar', async ({ signedInPage: page }) => {
   const recipeName = `Calendar Meal ${randomUUID().slice(0, 8)}`;
   await page.goto('/');
+  await expect(page.locator('#calendar-view')).toBeVisible();
+  await expect(page.locator('#calendar-week-grid')).toBeVisible();
+  await expect(page.locator('#calendar-month-card')).toBeHidden();
   await createRecipe(page, recipeName);
 
   await page.locator('#calendar-nav').click();
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
   await expect(page.locator('#calendar-view')).toBeVisible();
   await expect(page.locator('#calendar-month-card')).toBeVisible();
   const today = page.locator('.cal-day-cell.today');
@@ -44,6 +50,7 @@ test('assigns, persists, and removes a meal from today in the calendar', async (
 
   await page.reload();
   await page.locator('#calendar-nav').click();
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
   const reloadedToday = page.locator('.cal-day-cell.today');
   await expect(reloadedToday).toContainText(recipeName);
   await reloadedToday.click();

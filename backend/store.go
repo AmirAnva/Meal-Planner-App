@@ -198,7 +198,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 	if err := migrateLegacyRecipeIngredients(db); err != nil {
 		return err
 	}
-	return migrateRecipeMetadata(db)
+	if err := migrateRecipeMetadata(db); err != nil {
+		return err
+	}
+	return migrateMealCompletion(db)
 }
 
 func migrateRecipeMetadata(db *sql.DB) error {
@@ -823,33 +826,39 @@ func (r *SQLiteRepository) queryRecipes(accountID int64, keywords []string, filt
 			)
 		)`)
 	}
+	prefix := ""
+	selectSQL := recipeSelect
+	order := " ORDER BY recipe_id"
+	ranked := filter.RankIngredients && len(filter.IngredientNames) > 0
 	if len(filter.IngredientNames) > 0 {
 		names, err := json.Marshal(filter.IngredientNames)
 		if err != nil {
 			return nil, err
 		}
-		conditions = append(conditions, `NOT EXISTS (
-			SELECT 1 FROM (
-				SELECT DISTINCT normalize_ingredient_search_name(value) AS name FROM json_each(?)
-			) requested
-			WHERE NOT EXISTS (
-				SELECT 1 FROM recipe_ingredients ri
-				JOIN ingredients i ON i.ingredient_id = ri.ingredient_id
-				WHERE ri.recipe_id = recipes.recipe_id AND i.account_id = recipes.account_id
-					AND normalize_ingredient_search_name(i.name) = requested.name
-			)
-		)`)
-		args = append(args, string(names))
+		prefix = `WITH requested AS (SELECT DISTINCT normalize_ingredient_search_name(value) AS name FROM json_each(?)) `
+		args = append([]any{string(names)}, args...)
+		matched := `(SELECT COUNT(*) FROM requested WHERE EXISTS (
+    SELECT 1 FROM recipe_ingredients ri JOIN ingredients i ON i.ingredient_id = ri.ingredient_id
+    WHERE ri.recipe_id = recipes.recipe_id AND i.account_id = recipes.account_id
+    AND normalize_ingredient_search_name(i.name) = requested.name))`
+		total := `(SELECT COUNT(*) FROM requested)`
+		if ranked {
+			conditions = append(conditions, matched+" > 0")
+			selectSQL = strings.Replace(recipeSelect, " FROM recipes", ", "+matched+" AS matched_ingredients, "+total+" AS searched_ingredients FROM recipes", 1)
+			order = " ORDER BY matched_ingredients DESC, recipe_id"
+		} else {
+			conditions = append(conditions, matched+" = "+total)
+		}
 	}
-	query := recipeSelect + " WHERE " + strings.Join(conditions, " AND ")
-	rows, err := r.db.Query(query+" ORDER BY recipe_id", args...)
+	query := prefix + selectSQL + " WHERE " + strings.Join(conditions, " AND ")
+	rows, err := r.db.Query(query+order, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []Recipe{}
 	for rows.Next() {
-		recipe, err := scanRecipe(rows)
+		recipe, err := scanRecipe(rows, ranked)
 		if err != nil {
 			return nil, err
 		}
@@ -904,7 +913,7 @@ func (r *SQLiteRepository) AssignMealForAccount(accountID int64, dayID, recipeID
 	if _, err := r.GetRecipeForAccount(accountID, recipeID); err != nil {
 		return Meal{}, err
 	}
-	_, err := r.db.Exec(`INSERT INTO meals(day_id, recipe_id, meal_type) VALUES (?, ?, ?) ON CONFLICT(day_id, meal_type) DO UPDATE SET recipe_id=excluded.recipe_id`, dayID, recipeID, string(mealType))
+	_, err := r.db.Exec(`INSERT INTO meals(day_id, recipe_id, meal_type) VALUES (?, ?, ?) ON CONFLICT(day_id, meal_type) DO UPDATE SET recipe_id=excluded.recipe_id, completed=CASE WHEN meals.recipe_id=excluded.recipe_id THEN meals.completed ELSE 0 END`, dayID, recipeID, string(mealType))
 	if err != nil {
 		return Meal{}, err
 	}
@@ -917,9 +926,9 @@ func (r *SQLiteRepository) GetMeal(dayID int, mealType MealType) (Meal, error) {
 
 func (r *SQLiteRepository) GetMealForAccount(accountID int64, dayID int, mealType MealType) (Meal, error) {
 	var meal Meal
-	err := r.db.QueryRow(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type
+	err := r.db.QueryRow(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type, m.completed
 		FROM meals m JOIN days d ON d.day_id=m.day_id
-		WHERE d.account_id=? AND m.day_id=? AND m.meal_type=?`, accountID, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType)
+		WHERE d.account_id=? AND m.day_id=? AND m.meal_type=?`, accountID, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType, &meal.Completed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Meal{}, ErrMealNotFound
 	}
@@ -935,7 +944,7 @@ func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
 }
 
 func (r *SQLiteRepository) ListMealsForAccount(accountID int64, dayID int) ([]Meal, error) {
-	rows, err := r.db.Query(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type
+	rows, err := r.db.Query(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type, m.completed
 		FROM meals m JOIN days d ON d.day_id=m.day_id
 		WHERE d.account_id=? AND m.day_id=?
 		ORDER BY CASE m.meal_type WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 ELSE 3 END`, accountID, dayID)
@@ -945,7 +954,7 @@ func (r *SQLiteRepository) ListMealsForAccount(accountID int64, dayID int) ([]Me
 	result := []Meal{}
 	for rows.Next() {
 		var meal Meal
-		if err := rows.Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType); err != nil {
+		if err := rows.Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType, &meal.Completed); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -990,10 +999,14 @@ func (r *SQLiteRepository) RemoveMealForAccount(accountID int64, dayID int, meal
 
 type scanner interface{ Scan(...any) error }
 
-func scanRecipe(row scanner) (Recipe, error) {
+func scanRecipe(row scanner, ranked ...bool) (Recipe, error) {
 	var recipe Recipe
 	var ingredients, instructions string
-	if err := row.Scan(&recipe.ID, &recipe.Name, &ingredients, &instructions, &recipe.Category, &recipe.Tags, &recipe.Dietary, &recipe.Description, &recipe.PrepTimeMinutes, &recipe.Difficulty); err != nil {
+	dest := []any{&recipe.ID, &recipe.Name, &ingredients, &instructions, &recipe.Category, &recipe.Tags, &recipe.Dietary, &recipe.Description, &recipe.PrepTimeMinutes, &recipe.Difficulty}
+	if len(ranked) > 0 && ranked[0] {
+		dest = append(dest, &recipe.Matched, &recipe.Total)
+	}
+	if err := row.Scan(dest...); err != nil {
 		return Recipe{}, err
 	}
 	if err := json.Unmarshal([]byte(ingredients), &recipe.Ingredients); err != nil {

@@ -33,7 +33,7 @@ const pantryInFlightIds = new Set();
 let isSavingPantry      = false;
 
 // Calendar Week & Reschedule / Generate Grocery State
-let calendarMode        = 'month';
+let calendarMode        = 'week';
 let weekStartDate       = '';
 let isReschedulingMeal  = false;
 let isGeneratingGrocery = false;
@@ -225,23 +225,27 @@ async function applyRecipeSearchAndFilters() {
   const query = (document.getElementById('search-input')?.value || '').trim();
   const difficulty = document.getElementById('recipe-difficulty-filter')?.value || '';
   const prepRange = View.getPrepTimeRange(document.getElementById('recipe-prep-filter')?.value || '');
+  const pantryOnly = document.getElementById("recipe-pantry-filter")?.checked || false;
   const requestId = ++searchRequestId;
 
-  if (!query && !difficulty && !prepRange) {
+  if (!query && !difficulty && !prepRange && !pantryOnly) {
     refreshRecipeFilters();
     View.render(recipes);
     return;
   }
 
   const params = new URLSearchParams();
-  if (query) params.set('q', query);
+  const ranked = query.includes(',');
+  if (ranked) { params.set('ingredients', query); params.set('rank', 'true'); }
+  else if (query) params.set('q', query);
+  if (pantryOnly) params.set('pantry_only', 'true');
   if (difficulty) params.set('difficulty', difficulty);
   if (prepRange) {
     if (prepRange.min !== null) params.set('min_prep_time_minutes', String(prepRange.min));
     if (prepRange.max !== null) params.set('max_prep_time_minutes', String(prepRange.max));
   }
 
-  const endpoint = query
+  const endpoint = query && !ranked
     ? `/api/recipes/search?${params.toString()}`
     : `/api/recipes?${params.toString()}`;
 
@@ -839,11 +843,45 @@ async function selectRecipeForMeal(recipeId) {
     const recipeName = (updated && updated.recipe && updated.recipe.name) ? updated.recipe.name : 'Recipe';
     const displayType = mealType.charAt(0).toUpperCase() + mealType.slice(1);
     View.showToast(`"${recipeName}" assigned to ${displayType}!`);
+    if (updated.pantry_notice) showAssignmentPantryNotice();
   } catch (err) {
     View.showToast('Could not assign meal: ' + err.message);
   } finally {
     isSavingMeal = false;
   }
+}
+
+let assignmentPantryTimer;
+function showAssignmentPantryNotice() {
+  clearTimeout(assignmentPantryTimer);
+  View.showPantryNotice('Insufficient pantry items');
+  const notice = document.getElementById('pantry-availability-notice');
+  if (!notice) return;
+  const text = notice.querySelector('span');
+  text.replaceChildren();
+  const heading = document.createElement('strong');
+  heading.textContent = 'Insufficient pantry items';
+  const detail = document.createElement('small');
+  detail.textContent = 'Try adding the recipe to your grocery list.';
+  detail.style.display = 'block';
+  text.append(heading, detail);
+  assignmentPantryTimer = setTimeout(() => { notice.hidden = true; }, 5000);
+}
+
+const completingMeals = new Set();
+async function completeCalendarMeal(id) {
+  if (completingMeals.has(id)) return;
+  if (!window.confirm("Mark this meal as cooked and deduct its ingredients from your pantry? This cannot be undone automatically.")) return;
+  completingMeals.add(id);
+  try {
+    const result = await apiFetch("/api/calendar/meals/complete", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({meal_id:id})});
+    await loadCalendar();
+    await loadPantryItems();
+    View.showToast(result.already_completed ? "Meal already completed." : "Meal completed. Pantry updated!");
+    clearTimeout(assignmentPantryTimer);
+    if (result.notices?.length) View.showPantryNotice("Some ingredients could not be fully deducted: " + result.notices.join(", "));
+  } catch(err) { View.showToast("Could not complete meal: " + err.message); }
+  finally { completingMeals.delete(id); }
 }
 
 async function removeMeal(mealType) {
@@ -893,6 +931,7 @@ function openRescheduleForDate(dateStr, mealType) {
   const dayMeals = monthMealsByDate[dateStr] || {};
   const meal = dayMeals[mealType];
   if (!meal || !meal.recipe) return;
+  if (meal.completed) { View.showToast("Completed meals cannot be moved."); return; }
   View.openRescheduleModal({
     sourceDate: dateStr,
     sourceType: mealType,
@@ -940,7 +979,7 @@ async function submitRescheduleMeal(e) {
     }
 
     // Assign to target slot first so original meal is preserved if assignment fails
-    await apiFetch('/api/calendar/meals', {
+    const movedMeal = await apiFetch('/api/calendar/meals', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -959,6 +998,7 @@ async function submitRescheduleMeal(e) {
     await loadCalendar(currentYear, currentMonth);
     const displayType = targetType.charAt(0).toUpperCase() + targetType.slice(1);
     View.showToast(`Meal moved to ${displayType} on ${targetDate}!`);
+    if (movedMeal.pantry_notice) showAssignmentPantryNotice();
   } catch (err) {
     if (postedToTarget) {
       View.closeRescheduleModal();
@@ -1081,7 +1121,7 @@ async function selectUpcomingWeekRecipes() {
       data.days.forEach(day => {
         if (Array.isArray(day.meals)) {
           day.meals.forEach(meal => {
-            if (meal && meal.recipe_id) ids.push(Number(meal.recipe_id));
+            if (meal && !meal.completed && meal.recipe_id) ids.push(Number(meal.recipe_id));
           });
         }
       });
@@ -1424,6 +1464,7 @@ Object.assign(window, {
   openMealSelector,
   handleMealRecipeSearch,
   selectRecipeForMeal,
+  completeCalendarMeal,
   removeMeal,
   closeMealModal: View.closeMealModal,
   changeMonth,
@@ -1570,4 +1611,4 @@ function refreshRecipeFilters(){
  el.replaceChildren(new Option(title,''),...vals.map(v=>new Option(v,v))); if(vals.includes(old))el.value=old;
  }
 }
-for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter','recipe-difficulty-filter','recipe-prep-filter']) document.getElementById(id)?.addEventListener('change',()=>applyRecipeSearchAndFilters());
+for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter','recipe-difficulty-filter','recipe-prep-filter','recipe-pantry-filter']) document.getElementById(id)?.addEventListener('change',()=>applyRecipeSearchAndFilters());

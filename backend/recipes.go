@@ -25,6 +25,7 @@ type RecipeFilter struct {
 	Difficulty         RecipeDifficulty
 	PantryOnly         bool
 	IngredientNames    []string
+	RankIngredients    bool
 }
 
 func (f RecipeFilter) empty() bool {
@@ -54,6 +55,8 @@ func validateRecipeDifficulty(d RecipeDifficulty) error {
 // Recipe is the application model for a saved recipe. Persistence is handled
 // by SQLiteRepository, keeping SQL concerns out of the model.
 type Recipe struct {
+	Matched               int                     `json:"matched_ingredients,omitempty"`
+	Total                 int                     `json:"searched_ingredients,omitempty"`
 	Description           string                  `json:"description,omitempty"`
 	PrepTimeMinutes       *int                    `json:"prep_time_minutes,omitempty"`
 	Difficulty            RecipeDifficulty        `json:"difficulty,omitempty"`
@@ -212,11 +215,13 @@ func (t MealType) Valid() bool { return t == Breakfast || t == Lunch || t == Din
 
 // Meal assigns one recipe to one meal slot on a day.
 type Meal struct {
-	ID       int      `json:"id"`
-	DayID    int      `json:"day_id"`
-	RecipeID int      `json:"recipe_id"`
-	MealType MealType `json:"meal_type"`
-	Recipe   Recipe   `json:"recipe"`
+	Completed    bool     `json:"completed"`
+	PantryNotice string   `json:"pantry_notice,omitempty"`
+	ID           int      `json:"id"`
+	DayID        int      `json:"day_id"`
+	RecipeID     int      `json:"recipe_id"`
+	MealType     MealType `json:"meal_type"`
+	Recipe       Recipe   `json:"recipe"`
 }
 
 func (m Meal) Validate() error {

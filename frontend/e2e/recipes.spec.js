@@ -3,6 +3,8 @@ import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
 
 async function createRecipe(page, recipe) {
+  await page.locator('#recipes-nav').click();
+  await expect(page.locator('#recipes-view')).toBeVisible();
   await page.getByRole('button', { name: 'New Recipe' }).click();
   const form = page.locator('#modal-backdrop');
   await form.getByLabel('Description').fill('A simple carrot recipe.');
@@ -36,6 +38,8 @@ test('persists recipe labels and filters the grid by labels and prep time', asyn
   });
 
   await page.reload();
+  await page.locator('#recipes-nav').click();
+  await expect(page.locator('#recipes-view')).toBeVisible();
   const saladCard = page.locator('.recipe-card').filter({ hasText: salad });
   const stewCard = page.locator('.recipe-card').filter({ hasText: stew });
   await expect(saladCard.getByText('A simple carrot recipe.', { exact: true })).toBeVisible();
@@ -98,12 +102,16 @@ test('searches, views, edits, and deletes a recipe', async ({ signedInPage: page
   await expect(editedCard).toBeVisible();
 
   await page.reload();
+  await page.locator('#recipes-nav').click();
+  await expect(page.locator('#recipes-view')).toBeVisible();
   await search.fill(suffix);
   await expect(editedCard).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
   await editedCard.getByTitle('Remove recipe').click();
   await expect(editedCard).toBeHidden();
   await page.reload();
+  await page.locator('#recipes-nav').click();
+  await expect(page.locator('#recipes-view')).toBeVisible();
   await search.fill(suffix);
   await expect(page.locator('#empty-state')).toBeVisible();
 });

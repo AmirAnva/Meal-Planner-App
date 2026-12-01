@@ -99,6 +99,7 @@ export function cardHTML(r) {
       <div class="card-body">
         <div class="card-name">${escapeHTML(r.name)}</div>
         <div class="card-meta">${escapeHTML(metaText)}</div>
+        ${r.searched_ingredients ? `<div class="ingredient-match">${Number(r.matched_ingredients)} of ${Number(r.searched_ingredients)} ingredients matched</div>` : ""}
         ${descHTML}
         ${labelsHTML}
       </div>
@@ -669,6 +670,12 @@ export function backdropDetailClick(e) {
 
 // ── Toast ────────────────────────────────────────────────────────
 let toastTimer;
+export function showPantryNotice(msg) {
+  const notice = document.getElementById("pantry-availability-notice");
+  if (!notice) return;
+  notice.querySelector("span").textContent = msg;
+  notice.hidden = false;
+}
 export function showToast(msg) {
   const t = document.getElementById('toast');
   if (!t) return;
@@ -1150,7 +1157,7 @@ export function renderWeekGrid({ startDateStr, mealsByDate = {} }) {
         const recipeId = Number(meal.recipe.id);
         const recipeName = escapeHTML(meal.recipe.name);
         return `
-          <div class="week-meal-slot filled">
+          <div class="week-meal-slot filled ${meal.completed ? "meal-completed" : ""}">
             <div class="week-slot-label">${slot.icon} ${slot.label}</div>
             <div class="week-slot-content">
               <button
@@ -1160,7 +1167,8 @@ export function renderWeekGrid({ startDateStr, mealsByDate = {} }) {
                 title="View recipe details"
               >${recipeName}</button>
               <div class="week-slot-actions">
-                <button type="button" class="btn-week-action" onclick="openRescheduleForDate('${escapeHTML(dateStr)}', '${slot.type}')" title="Move to another day">Move</button>
+                <button type="button" class="btn-week-action meal-check" ${meal.completed ? "disabled" : ""} onclick="completeCalendarMeal(${Number(meal.id)})" title="${meal.completed ? "Meal completed" : "Mark cooked and update pantry"}" aria-label="${meal.completed ? "Meal completed" : "Mark meal completed"}">✓ ${meal.completed ? "Done" : "Cooked"}</button>
+                <button ${meal.completed ? "disabled" : ""} type="button" class="btn-week-action" onclick="openRescheduleForDate('${escapeHTML(dateStr)}', '${slot.type}')" title="Move to another day">Move</button>
                 <button type="button" class="btn-week-action danger" onclick="removeMealOnDate('${escapeHTML(dateStr)}', '${slot.type}')" title="Remove meal" aria-label="Remove ${recipeName}">&#x2715;</button>
               </div>
             </div>

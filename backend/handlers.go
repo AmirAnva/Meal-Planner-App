@@ -50,6 +50,7 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 	mux.HandleFunc("POST /api/grocery", api.createGroceryItem)
 	mux.HandleFunc("DELETE /api/grocery/{id}", api.deleteGroceryItem)
 	mux.HandleFunc("POST /api/grocery-list/{id}/transfer", api.transferGrocery)
+	mux.HandleFunc("POST /api/calendar/meals/complete", api.completeMeal)
 	mux.HandleFunc("GET /api/calendar", api.getCalendar)
 	mux.HandleFunc("POST /api/calendar/meals", api.assignCalendarMeal)
 	mux.HandleFunc("DELETE /api/calendar/meals", api.removeCalendarMeal)
@@ -136,6 +137,7 @@ func (api *API) assignCalendarMeal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save calendar")
 		return
 	}
+	meal.PantryNotice = api.store.mealPantryNotice(accountID, meal.RecipeID)
 	writeJSON(w, http.StatusOK, meal)
 }
 
@@ -211,8 +213,9 @@ func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
 func recipeFilter(r *http.Request) (RecipeFilter, error) {
 	query := r.URL.Query()
 	filter := RecipeFilter{
-		Difficulty: RecipeDifficulty(query.Get("difficulty")),
-		PantryOnly: query.Get("pantry_only") == "true",
+		Difficulty:      RecipeDifficulty(query.Get("difficulty")),
+		PantryOnly:      query.Get("pantry_only") == "true",
+		RankIngredients: query.Get("rank") == "true",
 	}
 	for _, value := range query["ingredients"] {
 		for _, name := range strings.Split(value, ",") {
