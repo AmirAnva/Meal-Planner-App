@@ -1516,7 +1516,7 @@ Object.assign(window, {
   backdropAuthClick: View.backdropAuthClick,
   setAuthMode: View.setAuthMode,
   submitAuthForm,
-  openProfileModal: () => View.openProfileModal(currentAccount),
+  openProfileModal: openAccountSettings,
   closeProfileModal: View.closeProfileModal,
   backdropProfileClick: View.backdropProfileClick,
   submitProfileForm,
@@ -1612,3 +1612,194 @@ function refreshRecipeFilters(){
  }
 }
 for(const id of ['recipe-category-filter','recipe-tag-filter','recipe-diet-filter','recipe-difficulty-filter','recipe-prep-filter','recipe-pantry-filter']) document.getElementById(id)?.addEventListener('change',()=>applyRecipeSearchAndFilters());
+
+// Recipe import and account AI settings
+const importDialog = document.getElementById('recipe-import-dialog');
+const importForm = document.getElementById('recipe-import-form');
+const importSource = document.getElementById('recipe-import-source');
+const importStatus = document.getElementById('recipe-import-status');
+const importPreview = document.getElementById('recipe-import-preview');
+const importFile = document.getElementById('recipe-import-file');
+const importJSON = document.getElementById('recipe-import-json');
+let importRequest;
+
+function setFormStatus(element, message = '', error = false) {
+  element.dataset.error = String(error);
+  element.textContent = message;
+}
+
+function syncImportSource() {
+  for (const panel of importForm.querySelectorAll('[data-import-source]')) {
+    const active = panel.dataset.importSource === importSource.value;
+    panel.hidden = !active;
+    for (const field of panel.querySelectorAll('input, textarea')) field.disabled = !active;
+  }
+  setFormStatus(importStatus);
+}
+
+document.getElementById('open-recipe-import').addEventListener('click', () => {
+  importForm.reset();
+  syncImportSource();
+  importDialog.showModal();
+});
+document.getElementById('close-recipe-import').addEventListener('click', () => importDialog.close());
+importDialog.addEventListener('close', () => importRequest?.abort());
+importSource.addEventListener('change', syncImportSource);
+importFile.addEventListener('change', async () => {
+  const file = importFile.files[0];
+  if (!file) return;
+  try {
+    if (!file.name.toLowerCase().endsWith('.json')) throw new Error('Choose a .json file.');
+    if (file.size > 256 * 1024) throw new Error('Recipe JSON must be 256 KiB or smaller.');
+    const text = await file.text();
+    if (importDialog.open && importFile.files[0] === file) {
+      importJSON.value = text;
+      setFormStatus(importStatus);
+    }
+  } catch (err) {
+    setFormStatus(importStatus, err.message, true);
+  }
+});
+
+importForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (importPreview.disabled) return;
+  const source = importSource.value;
+  const input = document.getElementById(`recipe-import-${source}`).value.trim();
+  if (!input) {
+    setFormStatus(importStatus, 'Enter a recipe source first.', true);
+    return;
+  }
+  let body;
+  if (source === 'json') {
+    if (new TextEncoder().encode(input).length > 256 * 1024) {
+      setFormStatus(importStatus, 'Recipe JSON must be 256 KiB or smaller.', true);
+      return;
+    }
+    try {
+      JSON.parse(input);
+    } catch {
+      setFormStatus(importStatus, 'Enter valid recipe JSON.', true);
+      return;
+    }
+    body = `{"source":"json","json":${input}}`;
+  } else {
+    body = JSON.stringify({ source, [source]: input });
+  }
+
+  const request = new AbortController();
+  const sessionVersion = accountSessionVersion;
+  importRequest = request;
+  importPreview.disabled = true;
+  importSource.disabled = true;
+  setFormStatus(importStatus, 'Preparing recipe preview…');
+  try {
+    const draft = await apiFetch('/api/recipes/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: request.signal,
+      body,
+    });
+    if (!importDialog.open || sessionVersion !== accountSessionVersion) return;
+    importDialog.close();
+    View.openRecipeDraft(draft);
+  } catch (err) {
+    if (err.name !== 'AbortError') setFormStatus(importStatus, err.message, true);
+  } finally {
+    importRequest = undefined;
+    importPreview.disabled = false;
+    importSource.disabled = false;
+  }
+});
+
+const aiForm = document.getElementById('ai-settings-form');
+const aiBaseURL = document.getElementById('ai-base-url');
+const aiModel = document.getElementById('ai-model');
+const aiKey = document.getElementById('ai-api-key');
+const aiKeyState = document.getElementById('ai-key-state');
+const aiStatus = document.getElementById('ai-settings-status');
+const aiSave = document.getElementById('ai-save');
+const aiTest = document.getElementById('ai-test');
+const aiDeleteKey = document.getElementById('ai-delete-key');
+const aiSettingsPath = '/api/account/ai-settings';
+let aiRequest;
+let savedAISettings;
+
+function renderAISettings(settings) {
+  savedAISettings = settings;
+  aiBaseURL.value = settings.base_url || '';
+  aiModel.value = settings.model || '';
+  aiKey.value = '';
+  aiKeyState.textContent = settings.api_key_configured
+    ? 'Key saved. Leave blank to keep it or enter a replacement.'
+    : 'No key saved. You can leave this blank if your provider allows it.';
+  aiDeleteKey.hidden = !settings.api_key_configured;
+}
+
+async function runAISettings(label, action) {
+  if (aiRequest) return;
+  const request = new AbortController();
+  const sessionVersion = accountSessionVersion;
+  aiRequest = request;
+  for (const field of aiForm.elements) field.disabled = true;
+  setFormStatus(aiStatus, label);
+  try {
+    const { settings, message } = await action(request.signal);
+    if (aiRequest !== request || sessionVersion !== accountSessionVersion) return;
+    if (settings) renderAISettings(settings);
+    setFormStatus(aiStatus, message);
+  } catch (err) {
+    if (aiRequest === request && sessionVersion === accountSessionVersion && err.name !== 'AbortError') {
+      setFormStatus(aiStatus, err.message, true);
+    }
+  } finally {
+    if (aiRequest === request) {
+      aiRequest = undefined;
+      for (const field of aiForm.elements) field.disabled = false;
+      aiDeleteKey.disabled = !savedAISettings?.api_key_configured;
+      aiTest.disabled = !savedAISettings?.base_url;
+    }
+  }
+}
+
+function openAccountSettings() {
+  if (!currentAccount) return;
+  View.openProfileModal(currentAccount);
+  aiRequest?.abort();
+  aiRequest = undefined;
+  renderAISettings({});
+  runAISettings('Loading AI settings…', async signal => ({
+    settings: await apiFetch(aiSettingsPath, { signal }),
+  }));
+}
+
+function saveAISettings(deleteKey = false) {
+  if (!deleteKey && !aiForm.reportValidity()) return;
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (!deleteKey && aiKey.value.trim() && location.protocol !== 'https:' && !local) {
+    setFormStatus(aiStatus, 'Open the app over HTTPS to save an API key.', true);
+    return;
+  }
+  const input = deleteKey
+    ? { base_url: savedAISettings.base_url, model: savedAISettings.model, delete_api_key: true }
+    : { base_url: aiBaseURL.value.trim(), model: aiModel.value.trim(), api_key: aiKey.value };
+  runAISettings(deleteKey ? 'Deleting API key…' : 'Saving AI settings…', async signal => ({
+    settings: await apiFetch(aiSettingsPath, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify(input),
+    }),
+    message: deleteKey ? 'API key deleted.' : 'AI settings saved.',
+  }));
+}
+
+aiForm.addEventListener('submit', event => {
+  event.preventDefault();
+  saveAISettings();
+});
+aiDeleteKey.addEventListener('click', () => saveAISettings(true));
+aiTest.addEventListener('click', () => runAISettings('Testing saved connection…', async signal => {
+  await apiFetch(`${aiSettingsPath}/test`, { method: 'POST', signal });
+  return { message: 'Provider connection succeeded.' };
+}));

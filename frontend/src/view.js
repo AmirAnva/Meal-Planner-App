@@ -399,13 +399,8 @@ export function openModal() {
   document.getElementById('modal-title').textContent = 'Add New Recipe';
   document.getElementById('modal-backdrop').style.display = 'flex';
   document.getElementById('modal-edit-id').value = '';
-  document.getElementById('f-name').value         = '';
-  document.getElementById('f-description').value  = '';
-  document.getElementById('f-prep-time').value    = '';
-  document.getElementById('f-difficulty').value   = '';
-  resetIngredientRows();
-  for (const key of ['category','tags','dietary']) document.getElementById('f-'+key).value = '';
-  document.getElementById('f-instructions').value = '';
+  fillRecipeForm({});
+  setTextIngredients(null);
   document.getElementById('f-name').focus();
 }
 
@@ -415,15 +410,43 @@ export function openEditModal(id, recipeList = [], structured = []) {
 
   document.getElementById('modal-title').textContent = 'Edit Recipe';
   document.getElementById('modal-edit-id').value     = r.id;
-  document.getElementById('f-name').value            = r.name;
-  document.getElementById('f-description').value     = r.description || '';
-  document.getElementById('f-prep-time').value       = (r.prep_time_minutes !== null && r.prep_time_minutes !== undefined) ? String(r.prep_time_minutes) : '';
-  document.getElementById('f-difficulty').value      = r.difficulty || '';
-  for (const key of ['category','tags','dietary']) document.getElementById('f-'+key).value = r[key] || '';
-  resetIngredientRows(structured.length ? structured.map(item => item.quantity != null && item.unit ? {name:item.ingredient.name, quantity:item.quantity, unit:item.unit} : parseIngredientLine(item.ingredient.name)) : (r.ingredients || []).map(parseIngredientLine).filter(Boolean));
-  document.getElementById('f-instructions').value   = (r.instructions || []).join('\n');
+  fillRecipeForm(r);
+  const hasUnmeasuredIngredients = structured.some(item => item.quantity == null || !item.unit);
+  setTextIngredients(hasUnmeasuredIngredients && r.ingredients?.length ? r.ingredients : null);
+  if (!hasUnmeasuredIngredients || !r.ingredients?.length) {
+    resetIngredientRows(structured.length
+      ? structured.map(item => ({ name: item.ingredient.name, quantity: item.quantity, unit: item.unit }))
+      : (r.ingredients || []).map(parseIngredientLine).filter(Boolean));
+  }
   document.getElementById('modal-backdrop').style.display = 'flex';
   document.getElementById('f-name').focus();
+}
+
+function fillRecipeForm(recipe) {
+  for (const key of ['name', 'description', 'difficulty', 'category', 'tags', 'dietary']) {
+    document.getElementById(`f-${key}`).value = recipe[key] ?? '';
+  }
+  document.getElementById('f-prep-time').value = recipe.prep_time_minutes ?? '';
+  document.getElementById('f-instructions').value = (recipe.instructions ?? []).join('\n');
+  resetIngredientRows(recipe.structured_ingredients);
+}
+
+function setTextIngredients(lines) {
+  const field = document.getElementById('f-ingredient-lines');
+  const usesText = lines !== null;
+  field.disabled = !usesText;
+  field.required = usesText;
+  field.value = lines?.join('\n') ?? '';
+  document.getElementById('recipe-text-ingredients').hidden = !usesText;
+  document.getElementById('recipe-structured-ingredients').hidden = usesText;
+  if (usesText) document.getElementById('recipe-ingredient-rows').replaceChildren();
+}
+
+export function openRecipeDraft(draft) {
+  openModal();
+  document.getElementById('modal-title').textContent = 'Review Imported Recipe';
+  fillRecipeForm(draft);
+  setTextIngredients(draft.structured_ingredients?.length ? null : draft.ingredients);
 }
 
 export function closeModal() {
@@ -436,6 +459,7 @@ export function closeModal() {
   document.getElementById('f-difficulty').value   = '';
   for (const key of ['category','tags','dietary']) document.getElementById('f-'+key).value = '';
   document.getElementById('recipe-ingredient-rows').replaceChildren();
+  setTextIngredients(null);
   document.getElementById('f-instructions').value = '';
 }
 
@@ -726,14 +750,18 @@ export function readRecipeForm() {
   }
   const difficulty = document.getElementById('f-difficulty').value;
 
+  const linesField = document.getElementById('f-ingredient-lines');
   const structured_ingredients = [...document.querySelectorAll('.recipe-ingredient-row')].map(row => ({
     name: row.querySelector('.ingredient-name').value.trim(),
     quantity: Number(row.querySelector('.ingredient-quantity').value),
     unit: row.querySelector('.ingredient-unit').value.trim().toLowerCase(),
   }));
-  if (!name || !structured_ingredients.length || structured_ingredients.some(i => !i.name || !Number.isFinite(i.quantity) || i.quantity <= 0 || !i.unit)) throw new Error('Enter a name, positive quantity and unit for every ingredient.');
+  if (linesField.disabled && (!name || !structured_ingredients.length || structured_ingredients.some(i => !i.name || !Number.isFinite(i.quantity) || i.quantity <= 0 || !i.unit))) throw new Error('Enter a name, positive quantity and unit for every ingredient.');
   if (new Set(structured_ingredients.map(i => i.name.toLowerCase())).size !== structured_ingredients.length) throw new Error('Combine duplicate ingredients into one row.');
-  const ingredients = structured_ingredients.map(i => `${i.quantity} ${i.unit} ${i.name}`);
+  const ingredients = linesField.disabled
+    ? structured_ingredients.map(i => `${i.quantity} ${i.unit} ${i.name}`)
+    : linesField.value.split('\n').map(line => line.trim()).filter(Boolean);
+  if (!ingredients.length) throw new Error('Enter at least one ingredient.');
   const instructions = document.getElementById('f-instructions').value
     .split('\n').map(value => value.trim()).filter(Boolean);
   if (!instructions.length) throw new Error('Enter at least one instruction.');
@@ -746,7 +774,7 @@ export function readRecipeForm() {
       difficulty,
       ingredients,
       instructions,
-      structured_ingredients,
+      ...(linesField.disabled ? { structured_ingredients } : {}),
       ...Object.fromEntries(["category","tags","dietary"].map(k=>[k,document.getElementById("f-"+k).value.trim()])),
     },
   };
@@ -1471,6 +1499,7 @@ export function openAuthModal(mode = 'login') {
 
   if (nameInput) nameInput.value = '';
   if (pwInput) pwInput.value = '';
+  document.getElementById('ai-api-key').value = '';
   if (servingsInput) servingsInput.value = '2';
   if (prefInput) prefInput.value = '';
   if (restInput) restInput.value = '';
