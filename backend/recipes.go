@@ -212,11 +212,13 @@ func (t MealType) Valid() bool { return t == Breakfast || t == Lunch || t == Din
 
 // Meal assigns one recipe to one meal slot on a day.
 type Meal struct {
-	ID       int      `json:"id"`
-	DayID    int      `json:"day_id"`
-	RecipeID int      `json:"recipe_id"`
-	MealType MealType `json:"meal_type"`
-	Recipe   Recipe   `json:"recipe"`
+	Completed    bool     `json:"completed"`
+	PantryNotice string   `json:"pantry_notice,omitempty"`
+	ID           int      `json:"id"`
+	DayID        int      `json:"day_id"`
+	RecipeID     int      `json:"recipe_id"`
+	MealType     MealType `json:"meal_type"`
+	Recipe       Recipe   `json:"recipe"`
 }
 
 func (m Meal) Validate() error {

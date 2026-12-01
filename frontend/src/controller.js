@@ -242,7 +242,7 @@ async function applyRecipeSearchAndFilters() {
   }
 
   const endpoint = query
-    ? `/api/recipes/search?${params.toString()}`
+    ? `/api/recipes/${query.includes(",") ? "ranked" : "search"}?${params.toString()}`
     : `/api/recipes?${params.toString()}`;
 
   try {
@@ -839,11 +839,27 @@ async function selectRecipeForMeal(recipeId) {
     const recipeName = (updated && updated.recipe && updated.recipe.name) ? updated.recipe.name : 'Recipe';
     const displayType = mealType.charAt(0).toUpperCase() + mealType.slice(1);
     View.showToast(`"${recipeName}" assigned to ${displayType}!`);
+    if (updated.pantry_notice) View.showPantryNotice(updated.pantry_notice);
   } catch (err) {
     View.showToast('Could not assign meal: ' + err.message);
   } finally {
     isSavingMeal = false;
   }
+}
+
+const completingMeals = new Set();
+async function completeCalendarMeal(id) {
+  if (completingMeals.has(id)) return;
+  if (!window.confirm("Mark this meal as cooked and deduct its ingredients from your pantry? This cannot be undone automatically.")) return;
+  completingMeals.add(id);
+  try {
+    const result = await apiFetch("/api/calendar/meals/complete", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({meal_id:id})});
+    await loadCalendar();
+    await loadPantryItems();
+    View.showToast(result.already_completed ? "Meal already completed." : "Meal completed. Pantry updated!");
+    if (result.notices?.length) View.showPantryNotice("Some ingredients could not be fully deducted: " + result.notices.join(", "));
+  } catch(err) { View.showToast("Could not complete meal: " + err.message); }
+  finally { completingMeals.delete(id); }
 }
 
 async function removeMeal(mealType) {
@@ -893,6 +909,7 @@ function openRescheduleForDate(dateStr, mealType) {
   const dayMeals = monthMealsByDate[dateStr] || {};
   const meal = dayMeals[mealType];
   if (!meal || !meal.recipe) return;
+  if (meal.completed) { View.showToast("Completed meals cannot be moved."); return; }
   View.openRescheduleModal({
     sourceDate: dateStr,
     sourceType: mealType,
@@ -940,7 +957,7 @@ async function submitRescheduleMeal(e) {
     }
 
     // Assign to target slot first so original meal is preserved if assignment fails
-    await apiFetch('/api/calendar/meals', {
+    const movedMeal = await apiFetch('/api/calendar/meals', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -959,6 +976,7 @@ async function submitRescheduleMeal(e) {
     await loadCalendar(currentYear, currentMonth);
     const displayType = targetType.charAt(0).toUpperCase() + targetType.slice(1);
     View.showToast(`Meal moved to ${displayType} on ${targetDate}!`);
+    if (movedMeal.pantry_notice) View.showPantryNotice(movedMeal.pantry_notice);
   } catch (err) {
     if (postedToTarget) {
       View.closeRescheduleModal();
@@ -1081,7 +1099,7 @@ async function selectUpcomingWeekRecipes() {
       data.days.forEach(day => {
         if (Array.isArray(day.meals)) {
           day.meals.forEach(meal => {
-            if (meal && meal.recipe_id) ids.push(Number(meal.recipe_id));
+            if (meal && !meal.completed && meal.recipe_id) ids.push(Number(meal.recipe_id));
           });
         }
       });
@@ -1424,6 +1442,7 @@ Object.assign(window, {
   openMealSelector,
   handleMealRecipeSearch,
   selectRecipeForMeal,
+  completeCalendarMeal,
   removeMeal,
   closeMealModal: View.closeMealModal,
   changeMonth,

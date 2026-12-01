@@ -89,7 +89,7 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
       </svg>
-      <input type="text" id="search-input" placeholder="Search recipes or ingredients…" oninput="handleSearch(this.value)" />
+      <input type="text" id="search-input" placeholder="Search recipes or ingredients (e.g. eggs, milk)" oninput="handleSearch(this.value)" />
     </div>
 
     <div class="recipe-filters">
@@ -753,5 +753,6 @@
 
   <!-- Application entry point -->
   <script type="module" src="/src/controller.js"></script>
+<div id="pantry-availability-notice" class="pantry-availability-notice" role="status" hidden><span></span><button type="button" onclick="this.parentElement.hidden=true" aria-label="Dismiss pantry notice">×</button></div>
 </body>
 </html>

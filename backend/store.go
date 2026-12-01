@@ -198,7 +198,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);`)
 	if err := migrateLegacyRecipeIngredients(db); err != nil {
 		return err
 	}
-	return migrateRecipeMetadata(db)
+	if err := migrateRecipeMetadata(db); err != nil {
+		return err
+	}
+	return migrateMealCompletion(db)
 }
 
 func migrateRecipeMetadata(db *sql.DB) error {
@@ -904,7 +907,7 @@ func (r *SQLiteRepository) AssignMealForAccount(accountID int64, dayID, recipeID
 	if _, err := r.GetRecipeForAccount(accountID, recipeID); err != nil {
 		return Meal{}, err
 	}
-	_, err := r.db.Exec(`INSERT INTO meals(day_id, recipe_id, meal_type) VALUES (?, ?, ?) ON CONFLICT(day_id, meal_type) DO UPDATE SET recipe_id=excluded.recipe_id`, dayID, recipeID, string(mealType))
+	_, err := r.db.Exec(`INSERT INTO meals(day_id, recipe_id, meal_type) VALUES (?, ?, ?) ON CONFLICT(day_id, meal_type) DO UPDATE SET recipe_id=excluded.recipe_id, completed=CASE WHEN meals.recipe_id=excluded.recipe_id THEN meals.completed ELSE 0 END`, dayID, recipeID, string(mealType))
 	if err != nil {
 		return Meal{}, err
 	}
@@ -917,9 +920,9 @@ func (r *SQLiteRepository) GetMeal(dayID int, mealType MealType) (Meal, error) {
 
 func (r *SQLiteRepository) GetMealForAccount(accountID int64, dayID int, mealType MealType) (Meal, error) {
 	var meal Meal
-	err := r.db.QueryRow(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type
+	err := r.db.QueryRow(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type, m.completed
 		FROM meals m JOIN days d ON d.day_id=m.day_id
-		WHERE d.account_id=? AND m.day_id=? AND m.meal_type=?`, accountID, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType)
+		WHERE d.account_id=? AND m.day_id=? AND m.meal_type=?`, accountID, dayID, string(mealType)).Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType, &meal.Completed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Meal{}, ErrMealNotFound
 	}
@@ -935,7 +938,7 @@ func (r *SQLiteRepository) ListMeals(dayID int) ([]Meal, error) {
 }
 
 func (r *SQLiteRepository) ListMealsForAccount(accountID int64, dayID int) ([]Meal, error) {
-	rows, err := r.db.Query(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type
+	rows, err := r.db.Query(`SELECT m.meal_id, m.day_id, m.recipe_id, m.meal_type, m.completed
 		FROM meals m JOIN days d ON d.day_id=m.day_id
 		WHERE d.account_id=? AND m.day_id=?
 		ORDER BY CASE m.meal_type WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 ELSE 3 END`, accountID, dayID)
@@ -945,7 +948,7 @@ func (r *SQLiteRepository) ListMealsForAccount(accountID int64, dayID int) ([]Me
 	result := []Meal{}
 	for rows.Next() {
 		var meal Meal
-		if err := rows.Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType); err != nil {
+		if err := rows.Scan(&meal.ID, &meal.DayID, &meal.RecipeID, &meal.MealType, &meal.Completed); err != nil {
 			rows.Close()
 			return nil, err
 		}
