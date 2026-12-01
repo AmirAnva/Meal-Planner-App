@@ -789,6 +789,18 @@ func (r *SQLiteRepository) queryRecipes(accountID int64, keywords []string, filt
 		conditions = append(conditions, "difficulty = ?")
 		args = append(args, filter.Difficulty)
 	}
+	if filter.PantryOnly {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM recipe_ingredients ri WHERE ri.recipe_id = recipes.recipe_id
+		)`, `NOT EXISTS (
+			SELECT 1 FROM recipe_ingredients ri
+			WHERE ri.recipe_id = recipes.recipe_id AND NOT EXISTS (
+				SELECT 1 FROM pantry_items pi
+				WHERE pi.account_id = recipes.account_id
+					AND pi.ingredient_id = ri.ingredient_id AND pi.quantity > 0
+			)
+		)`)
+	}
 	query := recipeSelect + " WHERE " + strings.Join(conditions, " AND ")
 	rows, err := r.db.Query(query+" ORDER BY recipe_id", args...)
 	if err != nil {

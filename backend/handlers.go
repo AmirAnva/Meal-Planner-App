@@ -210,7 +210,10 @@ func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
 
 func recipeFilter(r *http.Request) (RecipeFilter, error) {
 	query := r.URL.Query()
-	filter := RecipeFilter{Difficulty: RecipeDifficulty(query.Get("difficulty"))}
+	filter := RecipeFilter{
+		Difficulty: RecipeDifficulty(query.Get("difficulty")),
+		PantryOnly: query.Get("pantry_only") == "true",
+	}
 	for _, bound := range []struct {
 		key  string
 		dest **int

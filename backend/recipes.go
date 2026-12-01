@@ -23,6 +23,7 @@ type RecipeFilter struct {
 	MinPrepTimeMinutes *int
 	MaxPrepTimeMinutes *int
 	Difficulty         RecipeDifficulty
+	PantryOnly         bool
 }
 
 func (f RecipeFilter) Validate() error {
