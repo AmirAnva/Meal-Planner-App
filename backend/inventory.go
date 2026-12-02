@@ -12,6 +12,11 @@ type rowQuerier interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
+type rowsQuerier interface {
+	rowQuerier
+	Query(string, ...any) (*sql.Rows, error)
+}
+
 var ErrIngredientInUse = errors.New("ingredient is referenced by saved data")
 
 func ensureAccountIngredient(query rowQuerier, accountID int64, ingredientID int) error {
@@ -291,7 +296,11 @@ func (r *SQLiteRepository) ListRecipeIngredients(recipeID int) ([]RecipeIngredie
 }
 
 func (r *SQLiteRepository) ListRecipeIngredientsForAccount(accountID int64, recipeID int) ([]RecipeIngredient, error) {
-	rows, e := r.db.Query(`SELECT ri.recipe_id,ri.ingredient_id,i.name,ri.quantity,ri.unit
+	return listRecipeIngredients(r.db, accountID, recipeID)
+}
+
+func listRecipeIngredients(query rowsQuerier, accountID int64, recipeID int) ([]RecipeIngredient, error) {
+	rows, e := query.Query(`SELECT ri.recipe_id,ri.ingredient_id,i.name,ri.quantity,ri.unit
 		FROM recipe_ingredients ri
 		JOIN ingredients i USING(ingredient_id)
 		JOIN recipes r ON r.recipe_id=ri.recipe_id
@@ -408,7 +417,11 @@ func (r *SQLiteRepository) ListPantryItems() ([]PantryItem, error) {
 	return r.ListPantryItemsForAccount(0)
 }
 func (r *SQLiteRepository) ListPantryItemsForAccount(accountID int64) ([]PantryItem, error) {
-	rows, e := r.db.Query(`SELECT p.ingredient_id,i.name,p.quantity,p.unit FROM pantry_items p JOIN ingredients i USING(ingredient_id) WHERE p.account_id=? AND i.account_id=? ORDER BY i.name COLLATE NOCASE`, accountID, accountID)
+	return listPantryItems(r.db, accountID)
+}
+
+func listPantryItems(query rowsQuerier, accountID int64) ([]PantryItem, error) {
+	rows, e := query.Query(`SELECT p.ingredient_id,i.name,p.quantity,p.unit FROM pantry_items p JOIN ingredients i USING(ingredient_id) WHERE p.account_id=? AND i.account_id=? ORDER BY i.name COLLATE NOCASE`, accountID, accountID)
 	if e != nil {
 		return nil, e
 	}

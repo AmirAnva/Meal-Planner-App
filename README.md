@@ -46,6 +46,14 @@ cd frontend
 npm run build
 ```
 
+## Guest sessions
+
+The browser automatically starts a private guest session when needed. Guest data
+belongs to that browser's session for one year. Signing in switches to the account's
+data. Signing out returns to the browser's guest session or starts one. Clearing
+cookies removes access to that guest session. Legacy shared guest rows are retained
+in SQLite but are no longer exposed through the API because they have no known owner.
+
 ## Import recipes
 
 Open **Recipes → Import Recipe** and choose a webpage URL, a JSON paste or
@@ -80,7 +88,10 @@ If a same-host reverse proxy terminates TLS, set
 `MEAL_PLANNER_TRUST_LOOPBACK_PROXY=true` on the backend. Configure the proxy
 to overwrite `X-Forwarded-Proto` with the actual client protocol and connect
 to the Go API over loopback. The API trusts this header only from loopback
-peers with the setting enabled.
+peers with the setting enabled. Registration and sign-in share a limit of 15 requests
+per connection IP and 90 per server in a one-minute window. A reverse proxy shares
+its connection IP across users. General API request bodies are capped at 1 MiB,
+and import and provider settings apply their own smaller limits.
 
 For local development with a loopback provider such as llama-swap, set
 `MEAL_PLANNER_LOCAL_AI_BASE_URL=http://localhost:8080/v1` on the backend before
@@ -126,7 +137,8 @@ uploads Playwright traces when a test fails.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/recipes` | List all recipes |
+| POST | `/api/guest-session` | Establish a private guest cookie before writing without an account |
+| GET | `/api/recipes` | List recipes in the current session |
 | GET | `/api/recipes/search?q={query}` | Search recipes by name or ingredient keyword |
 | POST | `/api/recipes` | Create a recipe |
 | PUT | `/api/recipes/{id}` | Update an existing recipe |
@@ -134,6 +146,8 @@ uploads Playwright traces when a test fails.
 | GET | `/api/calendar?start=YYYY-MM-DD&days=7` | Get calendar days and assigned meals |
 | POST | `/api/calendar/meals` | Assign or replace a meal (`date`, `meal_type`, `recipe_id`) |
 | DELETE | `/api/calendar/meals?date=YYYY-MM-DD&meal_type=breakfast` | Remove a meal assignment |
+| POST | `/api/calendar/meals/reschedule` | Move a meal atomically using its ID, recipe ID, and source and destination slots. If a destination is occupied, a 409 response identifies the slot to confirm in `replace`. |
+| POST | `/api/grocery-list/generate` | Preview or add the shortages for `recipe_ids`. Accepts optional `scale` and `estimate_missing`. When estimating, a missing quantity defaults to one and a missing unit defaults to `each` if no quantity or unit can be recovered from the recipe. |
 | POST | `/api/accounts` | Register with `name`, `password`, `dietary_preferences`, `dietary_restrictions`, and `typical_servings`; signs in on success |
 | POST | `/api/accounts/login` | Sign in with `name` and `password` |
 | POST | `/api/accounts/logout` | Sign out and invalidate the current session |

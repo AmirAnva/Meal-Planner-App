@@ -85,52 +85,59 @@ func (r *SQLiteRepository) GenerateGroceryRequirements(recipeIDs []int) ([]Groce
 }
 
 func (r *SQLiteRepository) GenerateGroceryRequirementsForAccount(accountID int64, recipeIDs []int) ([]GroceryRequirement, error) {
+	items, _, err := generateGroceryRequirements(r.db, accountID, recipeIDs, 1, false)
+	return items, err
+}
+
+func generateGroceryRequirements(query rowsQuerier, accountID int64, recipeIDs []int, scale float64, estimateMissing bool) ([]GroceryRequirement, bool, error) {
 	if len(recipeIDs) == 0 {
-		return nil, ErrInvalidGroceryItem
+		return nil, false, ErrInvalidGroceryItem
 	}
 	occurrences := map[int]int{}
 	orderedIDs := make([]int, 0, len(recipeIDs))
 	for _, id := range recipeIDs {
 		if id < 1 {
-			return nil, ErrInvalidGroceryItem
+			return nil, false, ErrInvalidGroceryItem
 		}
 		if occurrences[id] == 0 {
-			if _, err := r.GetRecipeForAccount(accountID, id); err != nil {
-				return nil, err
-			}
 			orderedIDs = append(orderedIDs, id)
 		}
 		occurrences[id]++
 	}
 	grouped := map[int][]*GroceryRequirement{}
+	estimated := false
 	for _, id := range orderedIDs {
-		items, err := r.ListRecipeIngredientsForAccount(accountID, id)
+		recipe, err := getRecipeForAccount(query, accountID, id)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		items, err := listRecipeIngredients(query, accountID, id)
+		if err != nil {
+			return nil, false, err
+		}
+		multiplier := float64(occurrences[id]) * scale
 		for _, item := range items {
-			if item.Quantity == nil || item.Unit == nil || *item.Quantity <= 0 || math.IsNaN(*item.Quantity) || math.IsInf(*item.Quantity, 0) || strings.TrimSpace(*item.Unit) == "" {
-				return nil, ErrIncompleteRecipeIngredients
-			}
-			requiredQuantity := *item.Quantity * float64(occurrences[id])
-			var current *GroceryRequirement
-			var factor float64
-			for _, candidate := range grouped[item.IngredientID] {
-				if converted, ok := unitConversion(*item.Unit, candidate.Unit); ok {
-					current, factor = candidate, converted
-					break
+			if item.Quantity != nil && *item.Quantity > 0 && !math.IsInf(*item.Quantity, 0) &&
+				item.Unit != nil && strings.TrimSpace(*item.Unit) != "" {
+				if err := groupGroceryRequirement(grouped, item.Ingredient, *item.Quantity*multiplier, strings.TrimSpace(*item.Unit)); err != nil {
+					return nil, false, err
 				}
+				continue
 			}
-			if current == nil {
-				grouped[item.IngredientID] = append(grouped[item.IngredientID], &GroceryRequirement{Ingredient: item.Ingredient, RequiredQuantity: requiredQuantity, Unit: strings.TrimSpace(*item.Unit), PantryComparable: true})
-			} else {
-				current.RequiredQuantity += requiredQuantity * factor
+			if !estimateMissing {
+				return nil, false, ErrIncompleteRecipeIngredients
+			}
+			estimated = true
+			for _, estimate := range estimateGroceryIngredient(item, recipe.Ingredients) {
+				if err := groupGroceryRequirement(grouped, item.Ingredient, *estimate.quantity*multiplier, *estimate.unit); err != nil {
+					return nil, false, err
+				}
 			}
 		}
 	}
-	pantry, err := r.ListPantryItemsForAccount(accountID)
+	pantry, err := listPantryItems(query, accountID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, item := range pantry {
 		requirements := grouped[item.IngredientID]
@@ -179,7 +186,52 @@ func (r *SQLiteRepository) GenerateGroceryRequirementsForAccount(accountID int64
 		}
 		return strings.ToLower(result[i].Ingredient.Name) < strings.ToLower(result[j].Ingredient.Name)
 	})
-	return result, nil
+	return result, estimated, nil
+}
+
+// Keep known quantities and units from structured data. Re-read old text where
+// possible, including when one ingredient occurs under several different units.
+func estimateGroceryIngredient(item RecipeIngredient, lines []string) []parsedIngredientLine {
+	if item.Quantity == nil && item.Unit == nil {
+		var matches []parsedIngredientLine
+		for _, line := range lines {
+			parsed := parseRecipeIngredientLine(line)
+			if strings.EqualFold(parsed.name, item.Ingredient.Name) && parsed.quantity != nil && *parsed.quantity > 0 && parsed.unit != nil {
+				matches = append(matches, parsed)
+			}
+		}
+		if len(matches) != 0 {
+			return matches
+		}
+	}
+	quantity, unit := 1.0, "each"
+	if item.Quantity != nil && *item.Quantity > 0 {
+		quantity = *item.Quantity
+	}
+	if item.Unit != nil && strings.TrimSpace(*item.Unit) != "" {
+		unit = strings.TrimSpace(*item.Unit)
+	}
+	return []parsedIngredientLine{{quantity: &quantity, unit: &unit}}
+}
+
+func groupGroceryRequirement(grouped map[int][]*GroceryRequirement, ingredient Ingredient, quantity float64, unit string) error {
+	if math.IsInf(quantity, 0) || math.IsNaN(quantity) {
+		return ErrInvalidGroceryItem
+	}
+	for _, current := range grouped[ingredient.ID] {
+		if factor, ok := unitConversion(unit, current.Unit); ok {
+			total := current.RequiredQuantity + quantity*factor
+			if math.IsInf(total, 0) {
+				return ErrInvalidGroceryItem
+			}
+			current.RequiredQuantity = total
+			return nil
+		}
+	}
+	grouped[ingredient.ID] = append(grouped[ingredient.ID], &GroceryRequirement{
+		Ingredient: ingredient, RequiredQuantity: quantity, Unit: unit, PantryComparable: true,
+	})
+	return nil
 }
 
 func (r *SQLiteRepository) AddMissingRequirements(items []GroceryRequirement) ([]GroceryItem, error) {
@@ -192,6 +244,17 @@ func (r *SQLiteRepository) AddMissingRequirementsForAccount(accountID int64, ite
 		return nil, err
 	}
 	defer tx.Rollback()
+	added, err := addMissingRequirements(tx, accountID, items)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return added, nil
+}
+
+func addMissingRequirements(tx *sql.Tx, accountID int64, items []GroceryRequirement) ([]GroceryItem, error) {
 	added := make([]GroceryItem, 0, len(items))
 	for _, req := range items {
 		if req.MissingQuantity <= 0 || req.Status == "incomparable" {
@@ -204,10 +267,33 @@ func (r *SQLiteRepository) AddMissingRequirementsForAccount(accountID int64, ite
 		}
 		added = append(added, item)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return added, nil
+}
+
+type groceryGeneration struct {
+	Requirements []GroceryRequirement `json:"requirements"`
+	Added        []GroceryItem        `json:"added"`
+	Estimated    bool                 `json:"estimated"`
+}
+
+func (r *SQLiteRepository) generateGroceryList(accountID int64, recipeIDs []int, scale float64, estimateMissing, addToList bool) (groceryGeneration, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return groceryGeneration{}, err
+	}
+	defer tx.Rollback()
+	items, estimated, err := generateGroceryRequirements(tx, accountID, recipeIDs, scale, estimateMissing)
+	if err != nil {
+		return groceryGeneration{}, err
+	}
+	response := groceryGeneration{Requirements: items, Estimated: estimated, Added: []GroceryItem{}}
+	if addToList {
+		response.Added, err = addMissingRequirements(tx, accountID, items)
+		if err != nil {
+			return groceryGeneration{}, err
+		}
+	}
+	return response, tx.Commit()
 }
 
 func createGroceryItemTx(tx *sql.Tx, accountID int64, item GroceryItem) (GroceryItem, error) {

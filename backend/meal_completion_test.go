@@ -14,7 +14,7 @@ func TestRankedIngredientSearch(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	NewAPI(r).ServeHTTP(w, httptest.NewRequest("GET", "/api/recipes?ingredients=egg,milk,EGG&rank=true", nil))
+	newLegacyScopedTestAPI(t, r).ServeHTTP(w, httptest.NewRequest("GET", "/api/recipes?ingredients=egg,milk,EGG&rank=true", nil))
 	var got []Recipe
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != 2 || got[0].Name != "Two" || got[0].Matched != 2 || got[0].Total != 2 || got[1].Matched != 1 {
 		t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())

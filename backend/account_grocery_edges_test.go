@@ -71,7 +71,7 @@ func TestAccountHTTPDatabaseFailures(t *testing.T) {
 	if err := repository.CreateAccountSession(account.ID, hashSessionToken(token), time.Now().Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 	if err := repository.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestAccountHTTPDatabaseFailures(t *testing.T) {
 
 func TestGroceryHTTPTransferAndGenerationEdges(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	recipe, err := repository.CreateRecipe(Recipe{
 		Name:         "Soup",
@@ -224,7 +224,7 @@ func TestGroceryAccountScopeAndInvalidUpdates(t *testing.T) {
 		t.Fatalf("cross-account grocery lookup error = %v, want sql.ErrNoRows", err)
 	}
 
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 	token := "owner-session-token"
 	if err := repository.CreateAccountSession(ownerID, hashSessionToken(token), time.Now().Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestGroceryAccountScopeAndInvalidUpdates(t *testing.T) {
 
 func TestGroceryCreateRejectsContentAfterJSON(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 	const item = `{"name":"Rice","quantity":1,"unit":"kg"}`
 
 	for _, tc := range []struct {

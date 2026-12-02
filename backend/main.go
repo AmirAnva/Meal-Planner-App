@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 func main() {
@@ -24,9 +25,15 @@ func main() {
 
 	addr := ":" + strconv.Itoa(*port)
 	log.Printf("API listening on %s", addr)
-	handler := NewAPI(store)
-	if *tlsCert != "" {
-		log.Fatal(http.ListenAndServeTLS(addr, *tlsCert, *tlsKey, handler))
+	server := &http.Server{
+		Addr: addr, Handler: NewAPI(store),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      65 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
-	log.Fatal(http.ListenAndServe(addr, handler))
+	if *tlsCert != "" {
+		log.Fatal(server.ListenAndServeTLS(*tlsCert, *tlsKey))
+	}
+	log.Fatal(server.ListenAndServe())
 }

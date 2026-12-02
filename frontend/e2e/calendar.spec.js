@@ -56,7 +56,11 @@ test('assigns, persists, and removes a meal from today in the calendar', async (
   await reloadedToday.click();
   const reloadedLunch = page.locator('#day-meals-backdrop #meal-slot-lunch');
   await expect(reloadedLunch).toContainText(recipeName);
-  await reloadedLunch.getByRole('button', { name: 'Remove' }).click();
+  const remove = reloadedLunch.getByRole('button', { name: 'Remove' });
+  await remove.click();
+  await expect(reloadedLunch).toContainText(recipeName);
+  page.once('dialog', dialog => dialog.accept());
+  await remove.click();
   await expect(reloadedLunch).toContainText('No recipe assigned');
   await expect(reloadedToday).not.toContainText(recipeName);
 

@@ -142,7 +142,7 @@ func (api *API) completeMeal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "meal_id is required")
 		return
 	}
-	notes, already, err := api.store.completeMealForAccount(api.optionalAccountID(r), req.ID)
+	notes, already, err := api.store.completeMealForAccount(scopedAccountID(r), req.ID)
 	if errors.Is(err, ErrMealNotFound) {
 		writeError(w, 404, "meal not found")
 		return
