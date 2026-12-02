@@ -261,3 +261,36 @@ func TestGroceryAccountScopeAndInvalidUpdates(t *testing.T) {
 		t.Fatalf("cross-account grocery update status = %d, want 404: %s", crossAccount.Code, crossAccount.Body.String())
 	}
 }
+
+func TestGroceryCreateRejectsContentAfterJSON(t *testing.T) {
+	repository := newTestRepository(t)
+	handler := NewAPI(repository)
+	const item = `{"name":"Rice","quantity":1,"unit":"kg"}`
+
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{"second JSON object", ` {"name":"Beans"}`},
+		{"second JSON value", " null"},
+		{"malformed trailing content", " garbage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/grocery-list", strings.NewReader(item+tc.suffix)))
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("create grocery item status = %d, want 400: %s", response.Code, response.Body)
+			}
+		})
+	}
+	items, err := repository.ListGroceryItems()
+	if err != nil || len(items) != 0 {
+		t.Fatalf("grocery list after rejected requests = %+v, %v; want empty", items, err)
+	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/grocery-list", strings.NewReader(item+" \n\t")))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create grocery item with trailing whitespace status = %d, want 201: %s", response.Code, response.Body)
+	}
+}
