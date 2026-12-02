@@ -23,7 +23,7 @@ Meal Planner is a full-stack recipe management, meal scheduling, pantry inventor
 - **Recipe Import**: Preview and edit recipe drafts imported from public webpage URLs (Schema.org JSON-LD or AI fallback), pasted/uploaded JSON, or pasted recipe text before saving.
 - **Pantry Inventory**: Add ingredients (with catalog autocomplete and add-to-existing vs. overwrite options), increment/decrement/edit quantities and units, mark items out of stock, search, and filter (`All`, `In Stock`, `Out of Stock`).
 - **Grocery List**: Add, search, filter (`All`, `To Buy`, `Purchased`), check off, and remove items; clear purchased items; auto-generate missing ingredient lists from selected recipes or the upcoming 7 days (comparing against pantry with unit conversion); transfer purchased items directly into pantry stock.
-- **Accounts & AI Settings**: Register, sign in/out, and update profile name, password, typical servings, dietary preferences, and dietary restrictions with per-account data isolation and encrypted per-account AI provider settings.
+- **Accounts & AI Settings**: Register, sign in/out, and update profile name, password, typical servings, dietary preferences, and dietary restrictions with isolated account and guest data and encrypted AI provider settings.
 
 ## Run the backend
 
@@ -57,14 +57,6 @@ cd frontend
 npm run build
 ```
 
-## Guest sessions
-
-The browser automatically starts a private guest session when needed. Guest data
-belongs to that browser's session for one year. Signing in switches to the account's
-data. Signing out returns to the browser's guest session or starts one. Clearing
-cookies removes access to that guest session. Legacy shared guest rows are retained
-in SQLite but are no longer exposed through the API because they have no known owner.
-
 ## Import recipes
 
 Open **Recipes → Import Recipe** and choose a webpage URL, a JSON paste or `.json` file, or pasted recipe text. Review and edit the draft in the recipe editor, then select **Save Recipe** to add it to your collection.
@@ -76,8 +68,6 @@ Native Recipe JSON, Schema.org Recipe JSON, and pages with Schema.org Recipe JSO
 Generate a 32-byte server encryption secret encoded in standard Base64 with `openssl rand -base64 32`. Store it in your deployment's secret manager and inject it into the **Go backend environment** as `MEAL_PLANNER_AI_ENCRYPTION_KEY`. Keep it stable across restarts and backend instances that share the SQLite database. Replacing the deployment secret requires users to replace their saved provider keys. If the secret is absent or invalid, the API rejects new keys and cannot use existing keys. Imports that need no provider key remain available.
 
 Serve the app over HTTPS in production and route same-origin `/api` requests directly to the Go API over HTTPS. The backend supports `-tls-cert /path/to/fullchain.pem -tls-key /path/to/privkey.pem` for TLS. If a same-host reverse proxy terminates TLS, set `MEAL_PLANNER_TRUST_LOOPBACK_PROXY=true` on the backend. Configure the proxy to overwrite `X-Forwarded-Proto` with the actual client protocol and connect to the Go API over loopback. The API trusts this header only from loopback peers with the setting enabled.
-
-Registration and sign-in share a limit of 15 requests per connection IP and 90 per server in a one-minute window. A reverse proxy shares its connection IP across users. General API request bodies are capped at 1 MiB, and import and provider settings apply their own smaller limits.
 
 For local development with a loopback provider such as llama-swap, set `MEAL_PLANNER_LOCAL_AI_BASE_URL=http://localhost:8080/v1` on the backend before starting it. Configure the same Base URL in Account Settings. Run the Go API on a different port, for example `go run . -port 18080`, and point Vite at it with `MEAL_PLANNER_API_TARGET=http://localhost:18080 npm run dev`. The exception allows only that exact provider URL. Webpage import still requires a public destination.
 
@@ -115,7 +105,7 @@ Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
 ### Recipes & Import
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/recipes` | List recipes in the current session; supports `difficulty`, `min_prep_time_minutes`, `max_prep_time_minutes`, `pantry_only`, `ingredients`, and `rank` filters |
+| GET | `/api/recipes` | List recipes; supports `difficulty`, `min_prep_time_minutes`, `max_prep_time_minutes`, `pantry_only`, `ingredients`, and `rank` filters |
 | GET | `/api/recipes/search?q={query}` | Search recipes by keyword and optional filter query parameters |
 | POST | `/api/recipes` | Create a recipe |
 | PUT | `/api/recipes/{id}` | Update an existing recipe |
@@ -130,7 +120,7 @@ Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
 | GET | `/api/calendar?start=YYYY-MM-DD&days=7` | Get calendar days (`1–31`) and assigned meals |
 | POST | `/api/calendar/meals` | Assign or replace a meal (`date`, `meal_type`, `recipe_id`) with pantry availability notice |
 | DELETE | `/api/calendar/meals?date=YYYY-MM-DD&meal_type=breakfast` | Remove a meal assignment |
-| POST | `/api/calendar/meals/reschedule` | Move a meal atomically using its ID, recipe ID, and source and destination slots. If a destination is occupied, a 409 response identifies the slot to confirm in `replace`. |
+| POST | `/api/calendar/meals/reschedule` | Move a meal; confirm before replacing an occupied slot |
 | POST | `/api/calendar/meals/complete` | Mark a meal completed (`meal_id`) and deduct ingredients from pantry |
 
 ### Ingredients, Pantry & Grocery List
@@ -148,13 +138,13 @@ Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
 | POST | `/api/grocery-list` | Add or merge an unpurchased grocery item (alias: `/api/grocery`) |
 | PUT | `/api/grocery-list/{id}` | Update a grocery item (name, quantity, unit, purchased status) |
 | DELETE | `/api/grocery-list/{id}` | Delete a grocery item (alias: `/api/grocery/{id}`) |
-| POST | `/api/grocery-list/generate` | Preview or add the shortages for `recipe_ids`. Accepts optional `scale` and `estimate_missing`. When estimating, a missing quantity defaults to one and a missing unit defaults to `each` if no quantity or unit can be recovered from the recipe. |
+| POST | `/api/grocery-list/generate` | Preview or add pantry-adjusted shortages with optional scaling and estimates |
 | POST | `/api/grocery-list/{id}/transfer` | Transfer a purchased grocery item into pantry stock and remove it from the grocery list |
 
 ### Accounts & AI Provider Settings
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/guest-session` | Establish a private guest cookie before writing without an account |
+| POST | `/api/guest-session` | Start or resume a private guest session |
 | POST | `/api/accounts` | Register with `name`, `password`, `dietary_preferences`, `dietary_restrictions`, and `typical_servings`; signs in on success |
 | POST | `/api/accounts/login` | Sign in with `name` and `password` |
 | POST | `/api/accounts/logout` | Sign out and invalidate the current session |

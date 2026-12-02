@@ -71,7 +71,7 @@ The Go server listens on port `8080` by default (configurable via `--port`) and 
 | POST | `/api/grocery-list` | `GroceryItem` JSON (`ingredient_id` or `name` required) | 201, 400 | Add or merge unpurchased grocery item (alias: `POST /api/grocery`) |
 | PUT | `/api/grocery-list/{id}` | `GroceryItem` JSON | 200, 400, 404, 500 | Update grocery item |
 | DELETE | `/api/grocery-list/{id}` | None | 204, 400, 404, 500 | Delete grocery item (alias: `DELETE /api/grocery/{id}`) |
-| POST | `/api/grocery-list/generate` | `{"recipe_ids":[...],"add_to_list":bool,"scale":N,"estimate_missing":bool}` (last two optional) | 200, 400, 401, 404, 422, 500 | Aggregate and scale requirements before comparing them to pantry stock. Add all shortages transactionally when requested. Returns 422 for missing measurements unless estimates are enabled. |
+| POST | `/api/grocery-list/generate` | `{"recipe_ids":[...],"add_to_list":bool,"scale":N,"estimate_missing":bool}` (last two optional) | 200, 400, 401, 404, 422, 500 | Aggregate and scale requirements before comparing them to pantry stock. Add all shortages transactionally when requested. Returns 422 for missing measurements unless estimates are enabled. If a measurement cannot be recovered from the recipe, estimates default the missing quantity to one and the missing unit to `each`. |
 | POST | `/api/grocery-list/{id}/transfer` | None | 204, 400, 404, 409 | Move purchased grocery item into pantry in a transaction |
 
 ### Accounts & AI Provider Settings
