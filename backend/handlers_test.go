@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestAPI(t *testing.T) (http.Handler, string) {
@@ -20,7 +21,22 @@ func newTestAPI(t *testing.T) (http.Handler, string) {
 		t.Fatalf("NewRecipeStore() error = %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return NewAPI(store), dataPath
+	return newLegacyScopedTestAPI(t, store), dataPath
+}
+
+// The legacy fixtures seed rows directly in scope zero. Only these fixtures
+// register a guest token for that scope, which is unreachable in production.
+func newLegacyScopedTestAPI(t *testing.T, store *SQLiteRepository) http.Handler {
+	t.Helper()
+	const token = "legacy-fixture"
+	if _, err := store.db.Exec(`INSERT OR IGNORE INTO guest_sessions(guest_id,token_hash,expires_at) VALUES(0,?,?)`, hashSessionToken(token), time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	api := NewAPI(store)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: guestSessionCookie, Value: token})
+		api.ServeHTTP(w, r)
+	})
 }
 
 // Chelsea Zhuang: checks the recipe collection lifecycle.
@@ -141,7 +157,7 @@ func TestRecipeAPIUpdatePersistsAllFields(t *testing.T) {
 		t.Fatalf("open SQLite repository: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	handler := NewAPI(store)
+	handler := newLegacyScopedTestAPI(t, store)
 
 	createResponse := httptest.NewRecorder()
 	handler.ServeHTTP(createResponse, httptest.NewRequest(http.MethodPost, "/api/recipes", strings.NewReader(`{"name":"Old name","ingredients":["old ingredient"],"instructions":["old instruction"]}`)))

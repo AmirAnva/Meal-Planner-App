@@ -146,6 +146,11 @@ CREATE TABLE IF NOT EXISTS account_ai_settings (
   model TEXT NOT NULL,
   encrypted_key BLOB
 );
+CREATE TABLE IF NOT EXISTS guest_sessions (
+  guest_id INTEGER PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS account_sessions (
   token_hash TEXT PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
@@ -700,7 +705,11 @@ func (r *SQLiteRepository) GetRecipe(id int) (Recipe, error) {
 }
 
 func (r *SQLiteRepository) GetRecipeForAccount(accountID int64, id int) (Recipe, error) {
-	recipe, err := scanRecipe(r.db.QueryRow(recipeSelect+` WHERE account_id=? AND recipe_id=?`, accountID, id))
+	return getRecipeForAccount(r.db, accountID, id)
+}
+
+func getRecipeForAccount(query rowQuerier, accountID int64, id int) (Recipe, error) {
+	recipe, err := scanRecipe(query.QueryRow(recipeSelect+` WHERE account_id=? AND recipe_id=?`, accountID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Recipe{}, ErrRecipeNotFound
 	}

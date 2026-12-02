@@ -51,7 +51,7 @@ func TestIngredientRepositoryLifecycleAndHTTPRoutes(t *testing.T) {
 		t.Fatalf("DeleteIngredientForAccount(): %v", err)
 	}
 
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	listResponse := httptest.NewRecorder()
 	handler.ServeHTTP(listResponse, httptest.NewRequest(http.MethodGet, "/api/ingredients", nil))
@@ -83,7 +83,7 @@ func TestIngredientRepositoryLifecycleAndHTTPRoutes(t *testing.T) {
 
 func TestSetRecipeIngredientsAndDeleteIngredientHTTPErrors(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	recipe, err := repository.CreateRecipe(Recipe{Name: "Soup", Instructions: []string{"Simmer"}})
 	if err != nil {
@@ -125,7 +125,7 @@ func TestSetRecipeIngredientsAndDeleteIngredientHTTPErrors(t *testing.T) {
 
 func TestGroceryRepositoryGetAndHTTPLifecycle(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	listResponse := httptest.NewRecorder()
 	handler.ServeHTTP(listResponse, httptest.NewRequest(http.MethodGet, "/api/grocery-list", nil))
@@ -173,7 +173,7 @@ func TestGroceryRepositoryGetAndHTTPLifecycle(t *testing.T) {
 
 func TestGroceryGenerationHTTPRoute(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 	recipe, err := repository.CreateRecipe(Recipe{
 		Name:         "Toast",
 		Instructions: []string{"Toast"},
@@ -232,7 +232,7 @@ func TestRecipeFilterAndSearchWithFilter(t *testing.T) {
 
 func TestIngredientAndRecipeAssociationEdgeCases(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	if _, err := repository.CreateIngredient(Ingredient{Name: "  "}); err == nil {
 		t.Fatal("CreateIngredient() with blank name returned nil error")
@@ -304,7 +304,7 @@ func TestIngredientAndRecipeAssociationEdgeCases(t *testing.T) {
 
 func TestGroceryAndPantryEdgeCases(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	ingredient, err := repository.CreateIngredient(Ingredient{Name: "Rice"})
 	if err != nil {
@@ -375,7 +375,7 @@ func ptrString(value string) *string  { return &value }
 
 func TestInventoryHandlerErrorPaths(t *testing.T) {
 	repository := newTestRepository(t)
-	handler := NewAPI(repository)
+	handler := newLegacyScopedTestAPI(t, repository)
 
 	for _, test := range []struct {
 		name   string

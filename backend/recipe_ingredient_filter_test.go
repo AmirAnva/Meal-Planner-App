@@ -28,7 +28,7 @@ func TestRecipeIngredientFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	api := NewAPI(repo)
+	api := newLegacyScopedTestAPI(t, repo)
 	for _, test := range []struct {
 		path string
 		want []int

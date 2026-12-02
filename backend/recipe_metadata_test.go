@@ -97,7 +97,7 @@ func TestRecipeMetadataFilters(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	api := NewAPI(repo)
+	api := newLegacyScopedTestAPI(t, repo)
 	for _, test := range []struct {
 		query string
 		names string
@@ -124,7 +124,7 @@ func TestRecipeMetadataFilters(t *testing.T) {
 }
 
 func TestRecipeMetadataValidation(t *testing.T) {
-	api := NewAPI(newTestRepository(t))
+	api := newLegacyScopedTestAPI(t, newTestRepository(t))
 	for _, test := range []struct {
 		method string
 		path   string

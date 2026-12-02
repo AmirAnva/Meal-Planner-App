@@ -24,13 +24,13 @@ The application uses a decoupled client-server architecture:
 - **Recipe Import & AI Settings:** Preview drafts from URL (Schema.org JSON-LD or AI extraction), JSON paste/file (`<= 256 KiB`), or text (`<= 32 KiB`) using AES-256-GCM encrypted per-account OpenAI-compatible provider credentials.
 - **Meal Calendar & Completion:** 7-day Week view (default) and Month grid view; assign, replace, move/reschedule, and remove `breakfast`, `lunch`, and `dinner` meals; pantry availability notices on assignment; one-time meal completion deducting ingredients from pantry inside a transaction.
 - **Pantry & Grocery Integration:** Ingredient catalog with autocomplete, pantry stock management, grocery status tracking, automatic requirement calculation against pantry with unit conversion (`mass`, `volume`, `count`), and transactional transfer of purchased grocery items to pantry.
-- **Accounts & Isolation:** Registration, sign-in/out, profile updates, `HttpOnly`/`SameSite=Strict` 7-day sessions, and per-account scoping (`account_id = 0` for guest mode).
+- **Accounts & Isolation:** Registration, sign-in/out, profile updates, `HttpOnly`/`SameSite=Strict` 7-day sessions, and per-account scoping. Each guest session uses a private one-year cookie and a separate data scope.
 
 ---
 
 ## 3. Backend API
 
-The Go server listens on port `8080` by default (configurable via `--port`) and supports TLS (`--tls-cert`, `--tls-key`). Error responses return `{"error": "..."}`.
+The Go server listens on port `8080` by default (configurable via `--port`) and supports TLS (`--tls-cert`, `--tls-key`). Error responses return `{"error": "..."}`. Requests that use account or guest data require a valid session for writes. The browser establishes a guest session automatically. The server caps general request bodies at 1 MiB and applies HTTP timeouts. Registration and sign-in share a limit of 15 attempts per connection IP and 90 per server per minute.
 
 ### Recipes & Import
 
@@ -52,6 +52,7 @@ The Go server listens on port `8080` by default (configurable via `--port`) and 
 | GET | `/api/calendar` | Query: `start=YYYY-MM-DD`, `days=1..31` (defaults: today, `7`) | 200, 400, 500 | Read calendar days and assigned meals |
 | POST | `/api/calendar/meals` | `{"date":"YYYY-MM-DD","meal_type":"breakfast\|lunch\|dinner","recipe_id":N}` | 200, 400, 500 | Assign or replace a meal; returns `Meal` with `pantry_notice` |
 | DELETE | `/api/calendar/meals` | Query: `date=YYYY-MM-DD`, `meal_type=breakfast\|lunch\|dinner` | 204, 400, 404, 500 | Remove a meal assignment |
+| POST | `/api/calendar/meals/reschedule` | `{"source":{"id":N,"recipe_id":N},"source_date":"YYYY-MM-DD","source_type":"...","target_date":"YYYY-MM-DD","target_type":"...","replace":{"id":N,"recipe_id":N}}` (`replace` optional) | 200, 400, 401, 404, 409, 500 | Move atomically; confirm an occupied target using the `target` returned in the 409 response. Completed meals cannot be moved or replaced. |
 | POST | `/api/calendar/meals/complete` | `{"meal_id": N}` | 200, 400, 404, 500 | Mark meal completed and deduct ingredients from pantry once |
 
 ### Ingredients, Pantry & Grocery List
@@ -70,15 +71,16 @@ The Go server listens on port `8080` by default (configurable via `--port`) and 
 | POST | `/api/grocery-list` | `GroceryItem` JSON (`ingredient_id` or `name` required) | 201, 400 | Add or merge unpurchased grocery item (alias: `POST /api/grocery`) |
 | PUT | `/api/grocery-list/{id}` | `GroceryItem` JSON | 200, 400, 404, 500 | Update grocery item |
 | DELETE | `/api/grocery-list/{id}` | None | 204, 400, 404, 500 | Delete grocery item (alias: `DELETE /api/grocery/{id}`) |
-| POST | `/api/grocery-list/generate` | `{"recipe_ids":[...],"add_to_list":bool}` | 200, 400, 404, 422, 500 | Compute pantry-adjusted requirements; `422` if recipe ingredients lack quantity/unit |
+| POST | `/api/grocery-list/generate` | `{"recipe_ids":[...],"add_to_list":bool,"scale":N,"estimate_missing":bool}` (last two optional) | 200, 400, 401, 404, 422, 500 | Aggregate and scale requirements before comparing them to pantry stock. Add all shortages transactionally when requested. Returns 422 for missing measurements unless estimates are enabled. If a measurement cannot be recovered from the recipe, estimates default the missing quantity to one and the missing unit to `each`. |
 | POST | `/api/grocery-list/{id}/transfer` | None | 204, 400, 404, 409 | Move purchased grocery item into pantry in a transaction |
 
 ### Accounts & AI Provider Settings
 
 | Method | Endpoint | Request Body | Response Codes | Description |
 |---|---|---|---|---|
-| POST | `/api/accounts` | `{"name":"...","password":"...","dietary_preferences":[...],"dietary_restrictions":[...],"typical_servings":N}` | 201, 400, 409, 500 | Register and sign in |
-| POST | `/api/accounts/login` | `{"name":"...","password":"..."}` | 200, 400, 401, 500 | Sign in |
+| POST | `/api/guest-session` | None | 204, 500 | Establish or resume a private guest session when signed out |
+| POST | `/api/accounts` | `{"name":"...","password":"...","dietary_preferences":[...],"dietary_restrictions":[...],"typical_servings":N}` | 201, 400, 409, 429, 500 | Register and sign in |
+| POST | `/api/accounts/login` | `{"name":"...","password":"..."}` | 200, 400, 401, 429, 500 | Sign in |
 | POST | `/api/accounts/logout` | None | 204, 500 | Sign out and invalidate session |
 | GET | `/api/account` | None | 200, 401, 500 | Read signed-in profile |
 | PUT | `/api/account` | `{"name":"...","password":"(optional)","dietary_preferences":[...],"dietary_restrictions":[...],"typical_servings":N}` | 200, 400, 401, 409, 500 | Update profile; optionally change password |
@@ -187,6 +189,12 @@ CREATE TABLE IF NOT EXISTS account_ai_settings (
   encrypted_key BLOB
 );
 
+CREATE TABLE IF NOT EXISTS guest_sessions (
+  guest_id INTEGER PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS account_sessions (
   token_hash TEXT PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
@@ -198,7 +206,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
 
 - Schema migrations tracked in `schema_migrations` (`1`: legacy recipe ingredients import, `3`: recipe metadata columns, `4`: account-scoped `UNIQUE`/`PRIMARY KEY` table rebuilds, `5`: `meals.completed` column) alongside legacy `pantry_items` column migrations.
 - `recipes.ingredients` and `recipes.instructions` store JSON string arrays; `recipe_ingredients` stores parsed/structured ingredient links (`quantity`, `unit`) synchronized on recipe writes.
-- Session tokens are random 32-byte URL-safe strings stored as SHA-256 hex digests in `account_sessions` with a 7-day expiration (`meal_planner_session` cookie, `Path=/api`, `HttpOnly`, `SameSite=Strict`).
+- Guest tokens follow the same storage and cookie rules in `guest_sessions`, with a one-year expiration. Guest data uses the negative guest ID as its account scope. Scope zero is reserved for historical shared rows and is inaccessible through the API.
+- Account session tokens are random 32-byte URL-safe strings stored as SHA-256 hex digests in `account_sessions` with a 7-day expiration (`meal_planner_session` cookie, `Path=/api`, `HttpOnly`, `SameSite=Strict`).
 - AI provider API keys are encrypted with AES-256-GCM (`MEAL_PLANNER_AI_ENCRYPTION_KEY`) using additional authenticated data `recipe-import:<account_id>:<hostname>`.
 
 ---

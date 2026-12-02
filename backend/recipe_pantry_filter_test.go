@@ -38,7 +38,7 @@ func TestRecipePantryFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	api := NewAPI(repo)
+	api := newLegacyScopedTestAPI(t, repo)
 	const metadata = "&difficulty=easy&min_prep_time_minutes=10&max_prep_time_minutes=20"
 	for _, test := range []struct {
 		path string

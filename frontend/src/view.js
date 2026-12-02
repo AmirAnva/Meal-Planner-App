@@ -1230,12 +1230,13 @@ export function renderWeekGrid({ startDateStr, mealsByDate = {} }) {
 }
 
 // ── Reschedule Meal Modal ────────────────────────────────────────
-export function openRescheduleModal({ sourceDate, sourceType, recipe }) {
+export function openRescheduleModal({ sourceDate, sourceType, recipe, mealId }) {
   const backdrop = document.getElementById('reschedule-modal-backdrop');
   if (!backdrop) return;
 
   document.getElementById('reschedule-source-date').value = sourceDate;
   document.getElementById('reschedule-source-type').value = sourceType;
+  document.getElementById('reschedule-meal-id').value = mealId;
   document.getElementById('reschedule-recipe-id').value = Number(recipe.id);
   document.getElementById('reschedule-date').value = sourceDate;
   document.getElementById('reschedule-meal-type').value = sourceType;
@@ -1265,6 +1266,7 @@ export function readRescheduleForm() {
   return {
     sourceDate: document.getElementById('reschedule-source-date').value,
     sourceType: document.getElementById('reschedule-source-type').value,
+    mealId: Number(document.getElementById('reschedule-meal-id').value),
     recipeId: Number(document.getElementById('reschedule-recipe-id').value),
     targetDate: document.getElementById('reschedule-date').value,
     targetType: document.getElementById('reschedule-meal-type').value,
@@ -1379,7 +1381,7 @@ export function renderGeneratePreview(requirements = [], isEstimated = false) {
   };
 
   const noteHTML = isEstimated
-    ? `<p class="generate-estimated-note">Estimated from recipe ingredient text (pantry checked by ingredient name).</p>`
+    ? `<p class="generate-estimated-note">Some recipe quantities or units were estimated. Review them before adding to your list.</p>`
     : '';
 
   list.innerHTML = noteHTML + requirements.map(req => {

@@ -167,7 +167,7 @@ func TestMeal12RecipeIngredientAndGroceryTransferRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewAPI(repo)
+	handler := newLegacyScopedTestAPI(t, repo)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/recipes/"+strconv.Itoa(recipe.ID)+"/ingredients", nil))
 	if response.Code != http.StatusOK {

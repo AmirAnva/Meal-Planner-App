@@ -23,7 +23,7 @@ Meal Planner is a full-stack recipe management, meal scheduling, pantry inventor
 - **Recipe Import**: Preview and edit recipe drafts imported from public webpage URLs (Schema.org JSON-LD or AI fallback), pasted/uploaded JSON, or pasted recipe text before saving.
 - **Pantry Inventory**: Add ingredients (with catalog autocomplete and add-to-existing vs. overwrite options), increment/decrement/edit quantities and units, mark items out of stock, search, and filter (`All`, `In Stock`, `Out of Stock`).
 - **Grocery List**: Add, search, filter (`All`, `To Buy`, `Purchased`), check off, and remove items; clear purchased items; auto-generate missing ingredient lists from selected recipes or the upcoming 7 days (comparing against pantry with unit conversion); transfer purchased items directly into pantry stock.
-- **Accounts & AI Settings**: Register, sign in/out, and update profile name, password, typical servings, dietary preferences, and dietary restrictions with per-account data isolation and encrypted per-account AI provider settings.
+- **Accounts & AI Settings**: Register, sign in/out, and update profile name, password, typical servings, dietary preferences, and dietary restrictions with isolated account and guest data and encrypted AI provider settings.
 
 ## Run the backend
 
@@ -120,6 +120,7 @@ Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
 | GET | `/api/calendar?start=YYYY-MM-DD&days=7` | Get calendar days (`1–31`) and assigned meals |
 | POST | `/api/calendar/meals` | Assign or replace a meal (`date`, `meal_type`, `recipe_id`) with pantry availability notice |
 | DELETE | `/api/calendar/meals?date=YYYY-MM-DD&meal_type=breakfast` | Remove a meal assignment |
+| POST | `/api/calendar/meals/reschedule` | Move a meal; confirm before replacing an occupied slot |
 | POST | `/api/calendar/meals/complete` | Mark a meal completed (`meal_id`) and deduct ingredients from pantry |
 
 ### Ingredients, Pantry & Grocery List
@@ -137,12 +138,13 @@ Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
 | POST | `/api/grocery-list` | Add or merge an unpurchased grocery item (alias: `/api/grocery`) |
 | PUT | `/api/grocery-list/{id}` | Update a grocery item (name, quantity, unit, purchased status) |
 | DELETE | `/api/grocery-list/{id}` | Delete a grocery item (alias: `/api/grocery/{id}`) |
-| POST | `/api/grocery-list/generate` | Compute missing ingredient requirements for `recipe_ids` and optionally add to list (`add_to_list`) |
+| POST | `/api/grocery-list/generate` | Preview or add pantry-adjusted shortages with optional scaling and estimates |
 | POST | `/api/grocery-list/{id}/transfer` | Transfer a purchased grocery item into pantry stock and remove it from the grocery list |
 
 ### Accounts & AI Provider Settings
 | Method | Endpoint | Description |
 |---|---|---|
+| POST | `/api/guest-session` | Start or resume a private guest session |
 | POST | `/api/accounts` | Register with `name`, `password`, `dietary_preferences`, `dietary_restrictions`, and `typical_servings`; signs in on success |
 | POST | `/api/accounts/login` | Sign in with `name` and `password` |
 | POST | `/api/accounts/logout` | Sign out and invalidate the current session |

@@ -25,8 +25,8 @@ Meal Planner is a full-stack web application that helps users organize and impor
 
 ### Meal Planning & Calendar
 - **R9 (Multi-Day Views):** Users can view and navigate a 7-day Week schedule (default view) and a full Month grid, with controls to step forward/backward and jump to today.
-- **R10 (Assign, Replace & Remove Meals):** Users can assign recipes to `breakfast`, `lunch`, or `dinner` slots for any calendar date, replace existing slot assignments, and remove meals.
-- **R11 (Reschedule Meals):** Users can move an uncompleted meal to another date and meal slot (confirming before overwriting an occupied target slot).
+- **R10 (Assign, Replace & Remove Meals):** Users can assign recipes to `breakfast`, `lunch`, or `dinner` slots for any calendar date, replace existing slot assignments, and remove meals after confirmation.
+- **R11 (Reschedule Meals):** Users can move an uncompleted meal to another date and meal slot (confirming before overwriting an occupied, uncompleted target slot).
 - **R12 (Pantry Availability & Meal Completion):** Assigning or moving a meal surfaces a pantry availability notice if recipe ingredients are missing, insufficient, unmeasured, or use incompatible units. Users can mark planned meals as cooked/completed in the week view, which deducts required ingredient quantities from pantry stock once per meal.
 
 ### Pantry Inventory Management
@@ -34,20 +34,20 @@ Meal Planner is a full-stack web application that helps users organize and impor
 - **R14 (Pantry Search & Filtering):** Users can search pantry items by name and filter by `All`, `In Stock`, or `Out of Stock`, with live summary counts.
 
 ### Grocery List & Pantry Integration
-- **R15 (Grocery CRUD & Status Tracking):** Users can add grocery items (name, optional quantity and unit; unpurchased items with matching ingredient/name and compatible units merge automatically), search by name, filter by `All`, `To Buy`, or `Purchased`, toggle purchased state, delete individual items, and clear all purchased items.
-- **R16 (Auto-Generate from Recipes or Meal Plan):** Users can generate ingredient requirements from selected recipes (with per-recipe multipliers `1–20`), from the scaled recipe detail view, or from uncompleted meals in the upcoming 7 days. The system compares required quantities against pantry stock using unit conversion (`mass`, `volume`, `count`), previews status (`available`, `insufficient`, `missing`, `incomparable`), and adds only missing quantities to the grocery list (falling back to client-side text parsing when a recipe has unmeasured ingredient lines).
+- **R15 (Grocery CRUD & Status Tracking):** Users can add grocery items (name, optional quantity and unit; unpurchased items with matching ingredient/name and compatible units merge automatically), search by name, filter by `All`, `To Buy`, or `Purchased`, toggle purchased state, delete individual items after confirmation, and clear all purchased items.
+- **R16 (Auto-Generate from Recipes or Meal Plan):** Users can generate ingredient requirements from selected recipes (with per-recipe multipliers `1–20`), from the scaled recipe detail view, or from uncompleted meals in the upcoming 7 days. The system compares required quantities against pantry stock using unit conversion (`mass`, `volume`, `count`), previews status (`available`, `insufficient`, `missing`, `incomparable`), and adds missing quantities in a single transaction. The server combines measured and estimated requirements before comparing them with pantry stock.
 - **R17 (Transfer Purchased Items to Pantry):** Users can transfer purchased grocery items into pantry stock in one action, converting compatible units and deleting transferred items from the grocery list while retaining items on unit conflicts.
 
 ### Accounts, Preferences & AI Settings
 - **R18 (Authentication & Profile):** Users can register and sign in with a unique case-insensitive username and a password (`8–72` bytes), sign out, and update their profile name, optional password, typical servings (`1–20`), dietary preferences, and dietary restrictions.
-- **R19 (Per-Account Data Isolation):** Authenticated users have isolated recipes, ingredients, calendar days/meals, pantry items, grocery items, and AI provider settings; unauthenticated sessions operate in an isolated guest scope (`account_id = 0`).
+- **R19 (Per-Account Data Isolation):** Authenticated users have isolated recipes, ingredients, calendar days/meals, pantry items, grocery items, and AI provider settings; each browser guest session has its own recipe, ingredient, calendar, pantry, and grocery data.
 - **R20 (AI Provider Settings):** Signed-in users can configure, save, test, and delete an OpenAI-compatible provider base URL, model name, and optional encrypted API key for AI-assisted recipe imports.
 
 ---
 
 ## 3. Non-Functional Requirements
 
-- **NFR1 (Persistence & Integrity):** All application data persists across sessions and restarts in SQLite with `PRAGMA foreign_keys = ON`, schema migrations, and atomic database transactions for multi-step updates (meal completion, grocery-to-pantry transfer, and recipe-ingredient synchronization).
-- **NFR2 (Security & Privacy):** Passwords are hashed with `bcrypt`; sessions use `HttpOnly`, `SameSite=Strict` cookies backed by SHA-256-hashed 7-day tokens; AI API keys are encrypted at rest using AES-256-GCM (`MEAL_PLANNER_AI_ENCRYPTION_KEY`) bound to account and provider host; outbound URL fetches and AI requests enforce SSRF protections (public HTTPS/HTTP validation, private/loopback IP blocking, DNS pinning, and bounded response sizes).
+- **NFR1 (Persistence & Integrity):** All application data persists across sessions and restarts in SQLite with `PRAGMA foreign_keys = ON`, schema migrations, and atomic database transactions for multi-step updates (meal rescheduling and completion, grocery generation and transfer, and recipe-ingredient synchronization).
+- **NFR2 (Security & Privacy):** Passwords are hashed with `bcrypt`; sessions use `HttpOnly`, `SameSite=Strict` cookies backed by SHA-256-hashed tokens (7 days for accounts and one year for guests); AI API keys are encrypted at rest using AES-256-GCM (`MEAL_PLANNER_AI_ENCRYPTION_KEY`) bound to account and provider host; registration and sign-in are rate-limited; API request bodies and server read times are bounded; outbound URL fetches and AI requests enforce SSRF protections (public HTTPS/HTTP validation, private/loopback IP blocking, DNS pinning, and bounded response sizes).
 - **NFR3 (Concurrency & Race Safety):** Frontend calendar, recipe search, pantry, and grocery updates use `AbortController`, monotonically increasing request/version IDs, and in-flight guards to prevent stale responses or duplicate submissions, rolling back optimistic UI updates on API failure.
 - **NFR4 (Automated Verification):** Core backend logic and HTTP endpoints are verified via Go unit/integration tests (`go test ./...`), frontend bundling via Vite (`npm run build`), and end-to-end user flows via Playwright (`npm run test:e2e`) in CI.

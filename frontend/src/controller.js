@@ -46,11 +46,23 @@ let isSavingProfile       = false;
 let isLoggingOut          = false;
 
 // ── API helper ────────────────────────────────────────────────────
+let guestSessionReady;
 async function apiFetch(path, options = {}) {
+  if (!guestSessionReady) {
+    guestSessionReady = fetch('/api/guest-session', { method: 'POST' })
+      .then(response => {
+        if (!response.ok) throw new Error('Could not start a session.');
+      })
+      .catch(error => {
+        guestSessionReady = null;
+        throw error;
+      });
+  }
+  await guestSessionReady;
   const res = await fetch(path, options);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `HTTP ${res.status}`);
+    throw Object.assign(new Error(body.error || `HTTP ${res.status}`), { status: res.status, body });
   }
   if (res.status === 204) return null;
   return res.json();
@@ -635,6 +647,7 @@ async function removeGroceryItem(id) {
   const numId = Number(id);
   const item = groceryItems.find(it => it.id === numId);
   const name = (item && item.name) || 'item';
+  if (!window.confirm(`Remove "${name}" from your grocery list?`)) return;
   try {
     await apiFetch(`/api/grocery-list/${numId}`, { method: 'DELETE' });
     groceryItems = groceryItems.filter(it => it.id !== numId);
@@ -886,18 +899,20 @@ async function completeCalendarMeal(id) {
 
 async function removeMeal(mealType) {
   if (isRemovingMeal) return;
+  const date = selectedDate;
+  if (!window.confirm(`Remove the ${mealType} assignment for ${date}?`)) return;
   isRemovingMeal = true;
   try {
-    await apiFetch(`/api/calendar/meals?date=${selectedDate}&meal_type=${mealType}`, {
+    await apiFetch(`/api/calendar/meals?date=${date}&meal_type=${mealType}`, {
       method: 'DELETE',
     });
 
-    if (monthMealsByDate[selectedDate]) {
-      delete monthMealsByDate[selectedDate][mealType];
+    if (monthMealsByDate[date]) {
+      delete monthMealsByDate[date][mealType];
     }
 
-    View.renderCalendar(monthMealsByDate[selectedDate] || {});
-    View.updateDayCellMeals(selectedDate, monthMealsByDate[selectedDate] || {});
+    if (selectedDate === date) View.renderCalendar(monthMealsByDate[date] || {});
+    View.updateDayCellMeals(date, monthMealsByDate[date] || {});
     if (calendarMode === 'week') {
       View.renderWeekGrid({ startDateStr: weekStartDate, mealsByDate: monthMealsByDate });
     }
@@ -936,6 +951,7 @@ function openRescheduleForDate(dateStr, mealType) {
     sourceDate: dateStr,
     sourceType: mealType,
     recipe: meal.recipe,
+    mealId: meal.id,
   });
 }
 
@@ -947,8 +963,8 @@ async function submitRescheduleMeal(e) {
   e.preventDefault();
   if (isReschedulingMeal) return;
 
-  const { sourceDate, sourceType, recipeId, targetDate, targetType } = View.readRescheduleForm();
-  if (!targetDate || !targetType || !Number.isInteger(recipeId) || recipeId < 1) {
+  const { sourceDate, sourceType, mealId, recipeId, targetDate, targetType } = View.readRescheduleForm();
+  if (!targetDate || !targetType || !Number.isInteger(mealId) || mealId < 1) {
     View.showToast('Please choose a valid date and meal slot.');
     return;
   }
@@ -957,147 +973,52 @@ async function submitRescheduleMeal(e) {
     return;
   }
 
+  const payload = {
+    source: { id: mealId, recipe_id: recipeId },
+    source_date: sourceDate,
+    source_type: sourceType,
+    target_date: targetDate,
+    target_type: targetType,
+  };
+  const moveMeal = () => apiFetch('/api/calendar/meals/reschedule', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
   isReschedulingMeal = true;
-  let postedToTarget = false;
   try {
-    // Check if the target slot already has a meal assigned
-    let existingTargetMeal = monthMealsByDate[targetDate] && monthMealsByDate[targetDate][targetType];
-    if (!monthMealsByDate[targetDate]) {
-      const targetDayData = await apiFetch(`/api/calendar?start=${encodeURIComponent(targetDate)}&days=1`).catch(() => null);
-      const dayEntry = targetDayData && Array.isArray(targetDayData.days) ? targetDayData.days[0] : null;
-      if (dayEntry && Array.isArray(dayEntry.meals)) {
-        existingTargetMeal = dayEntry.meals.find(m => m.meal_type === targetType);
-      }
-    }
-
-    if (existingTargetMeal && existingTargetMeal.recipe && existingTargetMeal.recipe.name) {
-      const displayTarget = targetType.charAt(0).toUpperCase() + targetType.slice(1);
-      const ok = window.confirm(
-        `${displayTarget} on ${targetDate} already has "${existingTargetMeal.recipe.name}" assigned. Replace it?`
-      );
-      if (!ok) return;
-    }
-
-    // Assign to target slot first so original meal is preserved if assignment fails
-    const movedMeal = await apiFetch('/api/calendar/meals', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        date: targetDate,
-        recipe_id: recipeId,
-        meal_type: targetType,
-      }),
+    const moved = await moveMeal().catch(error => {
+      const target = error.body?.target;
+      if (error.status !== 409 || !target) throw error;
+      if (!window.confirm(`Replace "${target.recipe_name}" for ${targetType} on ${targetDate}?`)) return null;
+      payload.replace = { id: target.id, recipe_id: target.recipe_id };
+      return moveMeal();
     });
-    postedToTarget = true;
-
-    await apiFetch(`/api/calendar/meals?date=${encodeURIComponent(sourceDate)}&meal_type=${encodeURIComponent(sourceType)}`, {
-      method: 'DELETE',
-    });
-
+    if (!moved) return;
     View.closeRescheduleModal();
     await loadCalendar(currentYear, currentMonth);
-    const displayType = targetType.charAt(0).toUpperCase() + targetType.slice(1);
-    View.showToast(`Meal moved to ${displayType} on ${targetDate}!`);
-    if (movedMeal.pantry_notice) showAssignmentPantryNotice();
-  } catch (err) {
-    if (postedToTarget) {
-      View.closeRescheduleModal();
-      await loadCalendar(currentYear, currentMonth);
-      View.showToast('Meal copied to new date, but could not remove original slot: ' + err.message);
-    } else {
-      View.showToast('Could not move meal: ' + err.message);
-    }
+    View.showToast(`Meal moved to ${targetType} on ${targetDate}!`);
+    if (moved.pantry_notice) showAssignmentPantryNotice();
+  } catch (error) {
+    View.showToast('Could not move meal: ' + error.message);
   } finally {
     isReschedulingMeal = false;
   }
 }
 
 // ── Auto-Generate Grocery List ────────────────────────────────────
-async function generateGroceryFallbackFromText(recipeIds, scaleFactor, addToList) {
-  const pantryData = await apiFetch('/api/pantry-items');
-  const pantryMap = new Map();
-  if (Array.isArray(pantryData)) {
-    pantryData.forEach(p => {
-      const pName = ((p.ingredient && p.ingredient.name) || '').trim().toLowerCase();
-      if (pName && Number(p.quantity) > 0) {
-        pantryMap.set(pName, p);
-      }
-    });
-  }
-
-  const grouped = new Map();
-  recipeIds.forEach(id => {
-    const recipe = recipes.find(r => r.id === Number(id));
-    if (!recipe || !Array.isArray(recipe.ingredients)) return;
-    recipe.ingredients.forEach(line => {
-      const parsed = View.parseIngredientLine(line);
-      if (!parsed || !parsed.name) return;
-      const key = [...grouped.keys()].find(k => grouped.get(k).name.toLowerCase() === parsed.name.toLowerCase() && measurementFactor(parsed.unit, grouped.get(k).unit) !== null) || `${parsed.name.toLowerCase()}||${(parsed.unit || '').toLowerCase()}`;
-      const rawQty = parsed.quantity * scaleFactor;
-      const qty = rawQty > 0 ? Math.max(0.001, Math.round(rawQty * 1000) / 1000) : 0;
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          name: parsed.name,
-          quantity: qty,
-          unit: parsed.unit,
-        });
-      } else {
-        grouped.get(key).quantity = Math.round((grouped.get(key).quantity + qty * measurementFactor(parsed.unit, grouped.get(key).unit)) * 1000) / 1000;
-      }
-    });
+function requestGroceryGeneration(recipeIds, addToList, scale = 1) {
+  return apiFetch('/api/grocery-list/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipe_ids: recipeIds,
+      add_to_list: addToList,
+      scale,
+      estimate_missing: true,
+    }),
   });
-
-  const requirements = [];
-  grouped.forEach(entry => {
-    const pantryEntry = pantryMap.get(entry.name.toLowerCase());
-    let status = 'missing';
-    let missingQty = entry.quantity;
-    let pantryQty = 0;
-
-    if (pantryEntry) {
-      pantryQty = Number(pantryEntry.quantity) || 0;
-      const factor = measurementFactor(pantryEntry.unit, entry.unit);
-      if (factor !== null) {
-        pantryQty *= factor;
-        missingQty = Math.max(0, Math.round((entry.quantity - pantryQty) * 1000) / 1000);
-        status = missingQty <= 0 ? 'available' : 'insufficient';
-      } else {
-        status = 'incomparable'; missingQty = 0;
-      }
-    }
-
-    requirements.push({
-      ingredient: { id: 0, name: entry.name },
-      required_quantity: entry.quantity,
-      unit: entry.unit || '',
-      pantry_quantity: pantryQty,
-      pantry_comparable: status !== 'incomparable',
-      missing_quantity: missingQty,
-      status,
-    });
-  });
-
-  if (!addToList) {
-    View.renderGeneratePreview(requirements, true);
-    return { requirements, addedCount: 0 };
-  }
-
-  let addedCount = 0;
-  for (const req of requirements) {
-    if (req.status === 'available' || req.missing_quantity <= 0) continue;
-    await apiFetch('/api/grocery-list', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: req.ingredient.name,
-        quantity: req.missing_quantity,
-        unit: req.unit || null,
-        purchased: false,
-      }),
-    });
-    addedCount++;
-  }
-  return { requirements, addedCount };
 }
 
 async function openGenerateGroceryModal() {
@@ -1153,17 +1074,10 @@ async function runGenerateGrocery(addToList) {
 
   isGeneratingGrocery = true;
   try {
-    const data = await apiFetch('/api/grocery-list/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipe_ids: recipeIds,
-        add_to_list: Boolean(addToList),
-      }),
-    });
+    const data = await requestGroceryGeneration(recipeIds, addToList);
 
     if (!addToList) {
-      View.renderGeneratePreview((data && data.requirements) || [], false);
+      View.renderGeneratePreview(data.requirements, data.estimated);
       return;
     }
 
@@ -1172,68 +1086,12 @@ async function runGenerateGrocery(addToList) {
     await loadGroceryItems();
     if (added.length > 0) {
       View.showToast(`Added ${added.length} missing item${added.length === 1 ? '' : 's'} to your grocery list!`);
+    } else if (data.requirements.some(req => !req.pantry_comparable)) {
+      View.showToast('Some pantry units could not be compared. Review the ingredient quantities.');
     } else {
       View.showToast('All required ingredients are already in your pantry!');
     }
   } catch (err) {
-    if (err.message && err.message.includes('without quantity or unit')) {
-      try {
-        const uniqueIds = [...new Set(recipeIds)];
-        const structuredSet = new Set();
-        for (const id of uniqueIds) {
-          try {
-            await apiFetch('/api/grocery-list/generate', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ recipe_ids: [id], add_to_list: false }),
-            });
-            structuredSet.add(id);
-          } catch (_) {
-            // Unstructured recipe; handled by text fallback
-          }
-        }
-
-        const structuredIds = recipeIds.filter(id => structuredSet.has(id));
-        const unstructuredIds = recipeIds.filter(id => !structuredSet.has(id));
-
-        let structuredReqs = [];
-        let structuredAdded = 0;
-        if (structuredIds.length > 0) {
-          const sData = await apiFetch('/api/grocery-list/generate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ recipe_ids: structuredIds, add_to_list: Boolean(addToList) }),
-          });
-          structuredReqs = (sData && Array.isArray(sData.requirements)) ? sData.requirements : [];
-          structuredAdded = (sData && Array.isArray(sData.added)) ? sData.added.length : 0;
-        }
-
-        let unstructuredResult = { requirements: [], addedCount: 0 };
-        if (unstructuredIds.length > 0) {
-          // Pass addToList=false first if we only want preview, otherwise add missing items
-          unstructuredResult = await generateGroceryFallbackFromText(unstructuredIds, 1, Boolean(addToList));
-        }
-
-        if (!addToList) {
-          const combined = [...structuredReqs, ...unstructuredResult.requirements];
-          View.renderGeneratePreview(combined, unstructuredIds.length > 0);
-          return;
-        }
-
-        const totalAdded = structuredAdded + unstructuredResult.addedCount;
-        View.closeGenerateGroceryModal();
-        await loadGroceryItems();
-        if (totalAdded > 0) {
-          View.showToast(`Added ${totalAdded} item${totalAdded === 1 ? '' : 's'} to your grocery list!`);
-        } else {
-          View.showToast('All ingredients are already covered by your pantry!');
-        }
-        return;
-      } catch (fallbackErr) {
-        View.showToast('Could not generate grocery list: ' + fallbackErr.message);
-        return;
-      }
-    }
     View.showToast('Could not generate grocery list: ' + err.message);
   } finally {
     isGeneratingGrocery = false;
@@ -1246,79 +1104,19 @@ async function generateGroceryFromDetail() {
   if (!Number.isInteger(recipeId) || recipeId < 1) return;
 
   const scale = View.getDetailScale();
-  const isWholeScale = Number.isInteger(scale) && scale >= 1;
-  const recipeIds = isWholeScale ? Array(scale).fill(recipeId) : [recipeId];
 
   isGeneratingGrocery = true;
   try {
-    if (isWholeScale) {
-      const data = await apiFetch('/api/grocery-list/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipe_ids: recipeIds,
-          add_to_list: true,
-        }),
-      });
-
-      const added = (data && Array.isArray(data.added)) ? data.added : [];
-      if (added.length > 0) {
-        View.showToast(`Added ${added.length} missing item${added.length === 1 ? '' : 's'} (${scale}x) to grocery list!`);
-      } else {
-        View.showToast('All required ingredients are already in your pantry!');
-      }
+    const data = await requestGroceryGeneration([recipeId], true, scale);
+    const count = data.added.length;
+    if (count > 0) {
+      View.showToast(`Added ${count} missing item${count === 1 ? '' : 's'} (${scale}x) to grocery list!`);
+    } else if (data.requirements.some(req => !req.pantry_comparable)) {
+      View.showToast('Some pantry units could not be compared. Review the ingredient quantities.');
     } else {
-      // Fractional scale (e.g. 0.5x, 1.5x): compute requirements and add scaled missing quantities
-      const data = await apiFetch('/api/grocery-list/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipe_ids: [recipeId],
-          add_to_list: false,
-        }),
-      });
-      const reqs = (data && Array.isArray(data.requirements)) ? data.requirements : [];
-      let addedCount = 0;
-      for (const req of reqs) {
-        const scaledReq = Math.round(Number(req.required_quantity) * scale * 100) / 100;
-        const missing = req.pantry_comparable
-          ? Math.max(0, Math.round((scaledReq - Number(req.pantry_quantity)) * 100) / 100)
-          : 0;
-        if (missing <= 0 || req.status === 'incomparable') continue;
-        await apiFetch('/api/grocery-list', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ingredient_id: req.ingredient.id,
-            name: req.ingredient.name,
-            quantity: missing,
-            unit: req.unit || null,
-            purchased: false,
-          }),
-        });
-        addedCount++;
-      }
-      if (addedCount > 0) {
-        View.showToast(`Added ${addedCount} missing item${addedCount === 1 ? '' : 's'} (${scale}x) to grocery list!`);
-      } else {
-        View.showToast('All required ingredients are already in your pantry!');
-      }
+      View.showToast('All required ingredients are already in your pantry!');
     }
   } catch (err) {
-    if (err.message && err.message.includes('without quantity or unit')) {
-      try {
-        const result = await generateGroceryFallbackFromText([recipeId], scale, true);
-        if (result.addedCount > 0) {
-          View.showToast(`Added ${result.addedCount} item${result.addedCount === 1 ? '' : 's'} (${scale}x) from recipe text!`);
-        } else {
-          View.showToast('All ingredients are already covered by your pantry!');
-        }
-        return;
-      } catch (fallbackErr) {
-        View.showToast('Could not add missing ingredients: ' + fallbackErr.message);
-        return;
-      }
-    }
     View.showToast('Could not add missing ingredients: ' + err.message);
   } finally {
     isGeneratingGrocery = false;
@@ -1329,15 +1127,10 @@ async function generateGroceryFromDetail() {
 async function loadAccountSession() {
   const version = accountSessionVersion;
   try {
-    const res = await fetch('/api/account');
-    if (version !== accountSessionVersion) return;
-    if (res.status === 401) {
-      currentAccount = null;
-    } else if (res.ok) {
-      currentAccount = await res.json();
-    }
-  } catch (_) {
-    // Non-fatal: continue in guest state if account check fails
+    const account = await apiFetch('/api/account');
+    if (version === accountSessionVersion) currentAccount = account;
+  } catch (error) {
+    if (version === accountSessionVersion && error.status === 401) currentAccount = null;
   }
   if (version === accountSessionVersion) {
     View.renderNavAccount(currentAccount);
@@ -1429,6 +1222,7 @@ async function logoutAccount() {
   isLoggingOut = true;
   try {
     await apiFetch('/api/accounts/logout', { method: 'POST' });
+    guestSessionReady = null;
     accountSessionVersion++;
     currentAccount = null;
     View.renderNavAccount(null);

@@ -10,7 +10,7 @@ import (
 )
 
 func (api *API) deleteIngredient(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "ingredient id must be a positive integer")
@@ -32,7 +32,7 @@ func (api *API) deleteIngredient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) addPantryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var input struct {
 		Ingredient string  `json:"ingredient"`
 		Quantity   float64 `json:"quantity"`
@@ -91,7 +91,7 @@ func (api *API) addPantryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) updatePantryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "pantry item id must be a positive integer")
@@ -136,7 +136,7 @@ func (api *API) updatePantryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) deletePantryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "pantry item id must be a positive integer")

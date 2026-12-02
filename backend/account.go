@@ -263,18 +263,6 @@ func (api *API) authenticatedAccountID(w http.ResponseWriter, r *http.Request) (
 	return accountID, true
 }
 
-func (api *API) optionalAccountID(r *http.Request) int64 {
-	cookie, err := r.Cookie(accountSessionCookie)
-	if err != nil || cookie.Value == "" {
-		return 0
-	}
-	accountID, err := api.store.GetAccountIDBySession(hashSessionToken(cookie.Value))
-	if err != nil {
-		return 0
-	}
-	return accountID
-}
-
 func (api *API) startAccountSession(w http.ResponseWriter, r *http.Request, accountID int64) error {
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {

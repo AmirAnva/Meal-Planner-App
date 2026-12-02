@@ -22,7 +22,7 @@ func decodeRequest(r *http.Request, value any) error {
 }
 
 func (api *API) listIngredients(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	items, err := api.store.ListIngredientsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load ingredients")
@@ -32,7 +32,7 @@ func (api *API) listIngredients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) createIngredient(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var item Ingredient
 	if decodeRequest(r, &item) != nil {
 		writeError(w, http.StatusBadRequest, "invalid ingredient JSON")
@@ -48,7 +48,7 @@ func (api *API) createIngredient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
@@ -91,7 +91,7 @@ func (api *API) setRecipeIngredients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) listPantryItems(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	items, err := api.store.ListPantryItemsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load pantry")
@@ -101,7 +101,7 @@ func (api *API) listPantryItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) savePantryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var item PantryItem
 	if decodeRequest(r, &item) != nil {
 		writeError(w, http.StatusBadRequest, "invalid pantry item JSON")
@@ -119,7 +119,7 @@ func (api *API) savePantryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) listGroceryItems(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	items, err := api.store.ListGroceryItemsForAccount(accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load grocery list")
@@ -129,7 +129,7 @@ func (api *API) listGroceryItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) createGroceryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var item GroceryItem
 	if decodeRequest(r, &item) != nil {
 		writeError(w, http.StatusBadRequest, "invalid grocery item JSON")
@@ -151,7 +151,7 @@ func (api *API) createGroceryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) updateGroceryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "grocery item id must be a positive integer")
@@ -185,7 +185,7 @@ func (api *API) updateGroceryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) deleteGroceryItem(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "grocery item id must be a positive integer")
@@ -203,16 +203,26 @@ func (api *API) deleteGroceryItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var input struct {
-		RecipeIDs []int `json:"recipe_ids"`
-		AddToList bool  `json:"add_to_list"`
+		RecipeIDs       []int    `json:"recipe_ids"`
+		AddToList       bool     `json:"add_to_list"`
+		Scale           *float64 `json:"scale"`
+		EstimateMissing bool     `json:"estimate_missing"`
 	}
 	if decodeRequest(r, &input) != nil {
 		writeError(w, http.StatusBadRequest, "invalid grocery generation JSON")
 		return
 	}
-	items, err := api.store.GenerateGroceryRequirementsForAccount(accountID, input.RecipeIDs)
+	scale := 1.0
+	if input.Scale != nil {
+		scale = *input.Scale
+		if scale <= 0 || scale > 20 {
+			writeError(w, http.StatusBadRequest, "scale must be positive and at most 20")
+			return
+		}
+	}
+	response, err := api.store.generateGroceryList(accountID, input.RecipeIDs, scale, input.EstimateMissing, input.AddToList)
 	if errors.Is(err, ErrInvalidGroceryItem) {
 		writeError(w, http.StatusBadRequest, "recipe_ids must contain at least one positive recipe id")
 		return
@@ -229,22 +239,11 @@ func (api *API) generateGroceryList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not generate grocery requirements")
 		return
 	}
-	response := struct {
-		Requirements []GroceryRequirement `json:"requirements"`
-		Added        []GroceryItem        `json:"added"`
-	}{Requirements: items, Added: []GroceryItem{}}
-	if input.AddToList {
-		response.Added, err = api.store.AddMissingRequirementsForAccount(accountID, items)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not add requirements to grocery list")
-			return
-		}
-	}
 	writeJSON(w, http.StatusOK, response)
 }
 
 func (api *API) getRecipeIngredients(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "invalid recipe id")
@@ -267,7 +266,7 @@ func (api *API) getRecipeIngredients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) transferGrocery(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid grocery id")

@@ -39,8 +39,15 @@ func NewAPI(store *SQLiteRepository) http.Handler {
 
 func newAPIHandler(api *API) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/accounts", api.registerAccount)
-	mux.HandleFunc("POST /api/accounts/login", api.loginAccount)
+	auth := &authLimiter{}
+	scoped := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, api.withAccountScope(handler))
+	}
+	scoped("POST /api/guest-session", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/accounts", auth.wrap(api.registerAccount))
+	mux.HandleFunc("POST /api/accounts/login", auth.wrap(api.loginAccount))
 	mux.HandleFunc("POST /api/accounts/logout", api.logoutAccount)
 	mux.HandleFunc("GET /api/account", api.getAccountProfile)
 	mux.HandleFunc("PUT /api/account", api.updateAccountProfile)
@@ -49,43 +56,44 @@ func newAPIHandler(api *API) http.Handler {
 	mux.HandleFunc("DELETE /api/account/ai-settings", api.handleAISettings)
 	mux.HandleFunc("POST /api/account/ai-settings/test", api.testAISettings)
 	mux.HandleFunc("POST /api/recipes/import", api.importRecipe)
-	mux.HandleFunc("GET /api/recipes", api.listRecipes)
-	mux.HandleFunc("GET /api/recipes/search", api.searchRecipes)
-	mux.HandleFunc("POST /api/recipes", api.createRecipe)
-	mux.HandleFunc("PUT /api/recipes/{id}", api.updateRecipe)
-	mux.HandleFunc("DELETE /api/recipes/{id}", api.deleteRecipe)
-	mux.HandleFunc("GET /api/ingredients", api.listIngredients)
-	mux.HandleFunc("POST /api/ingredients", api.createIngredient)
-	mux.HandleFunc("DELETE /api/ingredients/{id}", api.deleteIngredient)
-	mux.HandleFunc("PUT /api/recipes/{id}/ingredients", api.setRecipeIngredients)
-	mux.HandleFunc("GET /api/recipes/{id}/ingredients", api.getRecipeIngredients)
-	mux.HandleFunc("GET /api/pantry-items", api.listPantryItems)
-	mux.HandleFunc("POST /api/pantry-items", api.addPantryItem)
-	mux.HandleFunc("PUT /api/pantry-items", api.savePantryItem)
-	mux.HandleFunc("PUT /api/pantry-items/{id}", api.updatePantryItem)
-	mux.HandleFunc("DELETE /api/pantry-items/{id}", api.deletePantryItem)
-	mux.HandleFunc("GET /api/pantry", api.listPantryItems)
-	mux.HandleFunc("POST /api/pantry", api.addPantryItem)
-	mux.HandleFunc("PUT /api/pantry/{id}", api.updatePantryItem)
-	mux.HandleFunc("DELETE /api/pantry/{id}", api.deletePantryItem)
-	mux.HandleFunc("GET /api/grocery-list", api.listGroceryItems)
-	mux.HandleFunc("POST /api/grocery-list", api.createGroceryItem)
-	mux.HandleFunc("PUT /api/grocery-list/{id}", api.updateGroceryItem)
-	mux.HandleFunc("DELETE /api/grocery-list/{id}", api.deleteGroceryItem)
-	mux.HandleFunc("POST /api/grocery-list/generate", api.generateGroceryList)
-	mux.HandleFunc("GET /api/grocery", api.listGroceryItems)
-	mux.HandleFunc("POST /api/grocery", api.createGroceryItem)
-	mux.HandleFunc("DELETE /api/grocery/{id}", api.deleteGroceryItem)
-	mux.HandleFunc("POST /api/grocery-list/{id}/transfer", api.transferGrocery)
-	mux.HandleFunc("POST /api/calendar/meals/complete", api.completeMeal)
-	mux.HandleFunc("GET /api/calendar", api.getCalendar)
-	mux.HandleFunc("POST /api/calendar/meals", api.assignCalendarMeal)
-	mux.HandleFunc("DELETE /api/calendar/meals", api.removeCalendarMeal)
-	return cors(mux)
+	scoped("GET /api/recipes", api.listRecipes)
+	scoped("GET /api/recipes/search", api.searchRecipes)
+	scoped("POST /api/recipes", api.createRecipe)
+	scoped("PUT /api/recipes/{id}", api.updateRecipe)
+	scoped("DELETE /api/recipes/{id}", api.deleteRecipe)
+	scoped("GET /api/ingredients", api.listIngredients)
+	scoped("POST /api/ingredients", api.createIngredient)
+	scoped("DELETE /api/ingredients/{id}", api.deleteIngredient)
+	scoped("PUT /api/recipes/{id}/ingredients", api.setRecipeIngredients)
+	scoped("GET /api/recipes/{id}/ingredients", api.getRecipeIngredients)
+	scoped("GET /api/pantry-items", api.listPantryItems)
+	scoped("POST /api/pantry-items", api.addPantryItem)
+	scoped("PUT /api/pantry-items", api.savePantryItem)
+	scoped("PUT /api/pantry-items/{id}", api.updatePantryItem)
+	scoped("DELETE /api/pantry-items/{id}", api.deletePantryItem)
+	scoped("GET /api/pantry", api.listPantryItems)
+	scoped("POST /api/pantry", api.addPantryItem)
+	scoped("PUT /api/pantry/{id}", api.updatePantryItem)
+	scoped("DELETE /api/pantry/{id}", api.deletePantryItem)
+	scoped("GET /api/grocery-list", api.listGroceryItems)
+	scoped("POST /api/grocery-list", api.createGroceryItem)
+	scoped("PUT /api/grocery-list/{id}", api.updateGroceryItem)
+	scoped("DELETE /api/grocery-list/{id}", api.deleteGroceryItem)
+	scoped("POST /api/grocery-list/generate", api.generateGroceryList)
+	scoped("GET /api/grocery", api.listGroceryItems)
+	scoped("POST /api/grocery", api.createGroceryItem)
+	scoped("DELETE /api/grocery/{id}", api.deleteGroceryItem)
+	scoped("POST /api/grocery-list/{id}/transfer", api.transferGrocery)
+	scoped("POST /api/calendar/meals/reschedule", api.rescheduleCalendarMeal)
+	scoped("POST /api/calendar/meals/complete", api.completeMeal)
+	scoped("GET /api/calendar", api.getCalendar)
+	scoped("POST /api/calendar/meals", api.assignCalendarMeal)
+	scoped("DELETE /api/calendar/meals", api.removeCalendarMeal)
+	return cors(limitAPIRequestBody(mux))
 }
 
 func (api *API) getCalendar(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	start := time.Now().Format("2006-01-02")
 	if value := r.URL.Query().Get("start"); value != "" {
 		if _, err := time.Parse("2006-01-02", value); err != nil {
@@ -134,7 +142,7 @@ type calendarMealRequest struct {
 }
 
 func (api *API) assignCalendarMeal(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var request calendarMealRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -169,7 +177,7 @@ func (api *API) assignCalendarMeal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) removeCalendarMeal(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	date := r.URL.Query().Get("date")
 	mealType := MealType(r.URL.Query().Get("meal_type"))
 	if _, err := time.Parse("2006-01-02", date); err != nil || !mealType.Valid() {
@@ -199,7 +207,7 @@ func (api *API) removeCalendarMeal(w http.ResponseWriter, r *http.Request) {
 // updateRecipe retains the recipe edit flow introduced on main while delegating
 // validation and persistence to the model and SQLite repository.
 func (api *API) updateRecipe(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
@@ -275,7 +283,7 @@ func (api *API) listRecipes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	recipes, err := api.store.FilterRecipesForAccount(api.optionalAccountID(r), filter)
+	recipes, err := api.store.FilterRecipesForAccount(scopedAccountID(r), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load recipes")
 		return
@@ -290,7 +298,7 @@ func (api *API) searchRecipes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	recipes, err := api.store.SearchRecipesWithFilterForAccount(api.optionalAccountID(r), query, filter)
+	recipes, err := api.store.SearchRecipesWithFilterForAccount(scopedAccountID(r), query, filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not search recipes")
 		return
@@ -299,7 +307,7 @@ func (api *API) searchRecipes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) createRecipe(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	var recipe Recipe
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -325,7 +333,7 @@ func (api *API) createRecipe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) deleteRecipe(w http.ResponseWriter, r *http.Request) {
-	accountID := api.optionalAccountID(r)
+	accountID := scopedAccountID(r)
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "recipe id must be a positive integer")
