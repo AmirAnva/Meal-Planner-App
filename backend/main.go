@@ -10,7 +10,12 @@ import (
 func main() {
 	port := flag.Int("port", 8080, "HTTP server port")
 	database := flag.String("database", "data/recipes.db", "SQLite database file path")
+	tlsCert := flag.String("tls-cert", "", "TLS server certificate path")
+	tlsKey := flag.String("tls-key", "", "TLS server private key path")
 	flag.Parse()
+	if (*tlsCert == "") != (*tlsKey == "") {
+		log.Fatal("set both -tls-cert and -tls-key to enable HTTPS")
+	}
 	store, err := OpenSQLiteRepository(*database)
 	if err != nil {
 		log.Fatalf("open database: %v", err)
@@ -19,5 +24,9 @@ func main() {
 
 	addr := ":" + strconv.Itoa(*port)
 	log.Printf("API listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, NewAPI(store)))
+	handler := NewAPI(store)
+	if *tlsCert != "" {
+		log.Fatal(http.ListenAndServeTLS(addr, *tlsCert, *tlsKey, handler))
+	}
+	log.Fatal(http.ListenAndServe(addr, handler))
 }

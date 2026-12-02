@@ -191,6 +191,14 @@ func TestMeal12RecipeIngredientAndGroceryTransferRoutes(t *testing.T) {
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("POST grocery transfer status = %d: %s", response.Code, response.Body.String())
 	}
+	if _, err := repo.GetGroceryItem(item.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("grocery item after transfer: got error %v, want sql.ErrNoRows", err)
+	}
+	pantry, err := repo.ListPantryItems()
+	if err != nil || len(pantry) != 1 || pantry[0].IngredientID != ingredientID ||
+		pantry[0].Quantity != quantity || pantry[0].Unit == nil || *pantry[0].Unit != unit {
+		t.Fatalf("pantry after transfer = %+v, %v; want one cup of transferred ingredient %d", pantry, err, ingredientID)
+	}
 }
 
 func TestMeal12SchemaMigrationPreservesDataAndScopesUniqueValues(t *testing.T) {

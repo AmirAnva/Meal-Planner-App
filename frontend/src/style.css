@@ -1802,3 +1802,40 @@ body {
 
 .recipe-pantry-toggle { display:flex; align-items:center; gap:8px; margin:0 0 1.5rem; font-size:.9rem; cursor:pointer; }
 .recipe-pantry-toggle input { accent-color:#2e7d32; }
+
+.import-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  color: inherit;
+}
+
+.import-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.import-help,
+.import-status {
+  font-size: 0.9rem;
+  margin-top: 0.55rem;
+}
+
+.import-status:empty {
+  display: none;
+}
+
+.import-status[data-error="true"] {
+  color: #b42318;
+}
+
+.ai-settings-form {
+  border-top: 1px solid var(--border, #ddd);
+}
+
+.ai-settings-actions {
+  flex-wrap: wrap;
+}
+
+.ai-settings-actions [hidden] {
+  display: none;
+}
