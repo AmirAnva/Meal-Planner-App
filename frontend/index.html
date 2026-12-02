@@ -76,15 +76,12 @@
     <!-- Page header row -->
     <div class="page-header">
       <h1 class="page-title">Recipes</h1>
-      <div class="detail-actions-right">
-        <button type="button" class="btn-secondary" id="open-recipe-import">Import Recipe</button>
-        <button class="btn-add" onclick="openModal()">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
-            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-          </svg>
-          New Recipe
-        </button>
-      </div>
+      <button class="btn-add" onclick="openModal()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+          <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+        New Recipe
+      </button>
     </div>
 
     <!-- Search toolbar -->
@@ -125,7 +122,6 @@
     <div class="empty-state" id="empty-state" style="display:none">
       <span>🍽️</span>
       <p>No recipes here yet.</p>
-      <button class="btn-add" onclick="openModal()">Add your first recipe</button>
     </div>
 
   </main>
@@ -180,7 +176,6 @@
     <!-- Empty state -->
     <div class="empty-state" id="grocery-empty-state" style="display:none">
       <p id="grocery-empty-text">Your grocery list is empty.</p>
-      <button type="button" class="btn-add" onclick="openGroceryModal()">Add an item</button>
     </div>
 
   </main>
@@ -225,7 +220,6 @@
     <!-- Empty state -->
     <div class="empty-state" id="pantry-empty-state" style="display:none">
       <p id="pantry-empty-text">Your pantry is empty.</p>
-      <button type="button" class="btn-add" onclick="openPantryModal()">Add an ingredient</button>
     </div>
 
   </main>
@@ -393,16 +387,10 @@
         <label class="form-label" for="f-category">Category</label><input class="form-input" id="f-category" maxlength="100" placeholder="e.g. Breakfast">
 <label class="form-label" for="f-tags">Tags (comma separated)</label><input class="form-input" id="f-tags" maxlength="500" placeholder="Quick, Budget-friendly">
 <label class="form-label" for="f-dietary">Dietary labels (self-reported, comma separated)</label><input class="form-input" id="f-dietary" maxlength="500" placeholder="Vegetarian, Gluten-free">
-        <div id="recipe-text-ingredients" hidden>
-          <label class="form-label" for="f-ingredient-lines">Ingredient lines (one per line)</label>
-          <textarea class="form-input form-textarea" id="f-ingredient-lines" rows="4" disabled></textarea>
-        </div>
-        <div id="recipe-structured-ingredients">
-          <label class="form-label">Ingredients <span class="required">*</span></label>
-          <div class="ingredient-row-header"><span>Ingredient</span><span>Quantity</span><span>Unit</span><span></span></div>
-          <div id="recipe-ingredient-rows"></div>
-          <button type="button" class="btn-secondary" id="add-ingredient-row">+ Add Ingredient</button>
-        </div>
+<label class="form-label">Ingredients <span class="required">*</span></label>
+        <div class="ingredient-row-header"><span>Ingredient</span><span>Quantity</span><span>Unit</span><span></span></div>
+        <div id="recipe-ingredient-rows"></div>
+        <button type="button" class="btn-secondary" id="add-ingredient-row">+ Add Ingredient</button>
 
         <label class="form-label">Instructions <span class="required">*</span> <span class="optional">(one step per line)</span></label>
         <textarea class="form-input form-textarea" id="f-instructions" required rows="3" placeholder="e.g.&#10;Toast bread until golden&#10;Mash avocado with salt and pepper&#10;Spread onto warm toast"></textarea>
@@ -416,42 +404,6 @@
     </div>
   </div>
   <!-- END MODAL -->
-
-  <dialog class="modal import-dialog" id="recipe-import-dialog" aria-labelledby="recipe-import-title">
-    <div class="modal-header">
-      <h2 id="recipe-import-title">Import Recipe</h2>
-      <button type="button" class="modal-close" id="close-recipe-import" aria-label="Close import">×</button>
-    </div>
-    <form class="modal-body" id="recipe-import-form">
-      <label class="form-label" for="recipe-import-source">Import source</label>
-      <select class="form-input" id="recipe-import-source">
-        <option value="url">Webpage URL</option>
-        <option value="json">JSON</option>
-        <option value="text">Recipe text</option>
-      </select>
-      <div data-import-source="url">
-        <label class="form-label" for="recipe-import-url">Recipe webpage</label>
-        <input class="form-input" id="recipe-import-url" type="url" maxlength="4096" placeholder="https://example.com/recipe">
-        <p class="import-help">Pages without structured recipe data use your AI provider.</p>
-      </div>
-      <div data-import-source="json" hidden>
-        <label class="form-label" for="recipe-import-json">Paste recipe JSON</label>
-        <textarea class="form-input form-textarea" id="recipe-import-json" rows="6"></textarea>
-        <label class="form-label" for="recipe-import-file">Or load a JSON file</label>
-        <input class="form-input" id="recipe-import-file" type="file" accept=".json,application/json">
-      </div>
-      <div data-import-source="text" hidden>
-        <label class="form-label" for="recipe-import-text">Paste recipe text</label>
-        <textarea class="form-input form-textarea" id="recipe-import-text" rows="6" maxlength="32768"></textarea>
-        <p class="import-help">Text import uses the AI provider in your Account Settings.</p>
-      </div>
-      <p class="import-status" id="recipe-import-status" role="status"></p>
-      <div class="modal-actions">
-        <button class="btn-add" type="submit" id="recipe-import-preview">Preview Recipe</button>
-      </div>
-    </form>
-  </dialog>
-
 
   <!-- RECIPE DETAIL MODAL -->
   <div class="modal-backdrop" id="detail-backdrop" onclick="backdropDetailClick(event)" style="display:none">
@@ -665,7 +617,6 @@
         <input type="hidden" id="reschedule-source-date" value="" />
         <input type="hidden" id="reschedule-source-type" value="" />
         <input type="hidden" id="reschedule-recipe-id" value="" />
-        <input type="hidden" id="reschedule-meal-id" value="" />
 
         <p class="reschedule-meal-summary" id="reschedule-meal-summary"></p>
 
@@ -790,24 +741,6 @@
           </div>
         </div>
       </form>
-
-      <form class="modal-body ai-settings-form" id="ai-settings-form">
-        <h3>AI Provider Settings</h3>
-        <label class="form-label" for="ai-base-url">Base URL</label>
-        <input class="form-input" id="ai-base-url" type="url" maxlength="2048" placeholder="https://api.example.com/v1" required>
-        <label class="form-label" for="ai-model">Model name</label>
-        <input class="form-input" id="ai-model" maxlength="200" required>
-        <label class="form-label" for="ai-api-key">API key</label>
-        <input class="form-input" id="ai-api-key" type="password" maxlength="4096" autocomplete="new-password">
-        <p class="import-help" id="ai-key-state"></p>
-        <p class="import-status" id="ai-settings-status" role="status"></p>
-        <div class="modal-actions ai-settings-actions">
-          <button type="button" class="btn-secondary" id="ai-delete-key" hidden>Delete Key</button>
-          <button type="button" class="btn-secondary" id="ai-test">Test Saved Connection</button>
-          <button type="submit" class="btn-add" id="ai-save">Save AI Settings</button>
-        </div>
-      </form>
-
 
     </div>
   </div>
