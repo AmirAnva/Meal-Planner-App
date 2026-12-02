@@ -1,6 +1,6 @@
 # Meal Planner
 
-Meal Planner is a lightweight recipe and meal scheduling app with a modern JavaScript frontend powered by Vite and a Go API backend with SQLite persistence.
+Meal Planner is a full-stack recipe management, meal scheduling, pantry inventory, and grocery planning application with a Vite-powered JavaScript frontend and a Go HTTP API backed by SQLite persistence.
 
 ## Prerequisites
 
@@ -9,10 +9,21 @@ Meal Planner is a lightweight recipe and meal scheduling app with a modern JavaS
 
 ## Project structure
 
-- `frontend/` contains the browser application (HTML, Vite configuration, and `src/` for CSS & JavaScript).
-- `backend/` contains the Go HTTP API, SQLite repository, and unit/integration tests.
-- `REQUIREMENTS.md` contains the MVP requirements and functional scope.
-- `SPECIFICATIONS.md` contains the technical specification and data models.
+- `frontend/` — Browser application (`index.html`), Vite config (`vite.config.js`), Playwright config (`playwright.config.js`), `src/` (`controller.js`, `view.js`, `style.css`), and `e2e/` browser tests.
+- `backend/` — Go HTTP API (`handlers.go`, `grocery_handlers.go`, `pantry_handlers.go`, `recipe_import_handlers.go`, `ai_settings.go`, `account.go`, `meal_completion.go`), domain models/parsers (`recipes.go`, `ingredient_lines.go`, `recipe_import.go`, `import_http.go`), SQLite repository (`store.go`, `inventory.go`, `grocery.go`), and unit/integration tests (`*_test.go`).
+- `.github/workflows/ci.yml` — GitHub Actions CI running the frontend production build, Go backend test suite, and Playwright E2E tests.
+- `REQUIREMENTS.md` — Functional and non-functional requirements for the implemented system.
+- `SPECIFICATIONS.md` — Technical architecture, API specification, SQLite schema, and test/CI details.
+- `CRC-Diagram.png` & `ER-Diagram.png` — Design diagrams.
+
+## Implemented capabilities
+
+- **Meal Calendar**: 7-day Week view and Month grid view; assign, replace, move/reschedule, and remove `breakfast`, `lunch`, and `dinner` meals; receive pantry availability notices; mark meals as cooked/completed with automatic pantry deduction.
+- **Recipes & Discovery**: Create, view, edit, and delete recipes with structured ingredients (or imported ingredient lines), step-by-step instructions, description, prep time, difficulty, category, tags, and dietary labels; scale servings (`0.5x`, `1x`, `2x`, `4x`, or custom steps); search by keyword or comma-separated ranked ingredients; filter by category, tag, dietary label, difficulty, prep time, and pantry-only availability.
+- **Recipe Import**: Preview and edit recipe drafts imported from public webpage URLs (Schema.org JSON-LD or AI fallback), pasted/uploaded JSON, or pasted recipe text before saving.
+- **Pantry Inventory**: Add ingredients (with catalog autocomplete and add-to-existing vs. overwrite options), increment/decrement/edit quantities and units, mark items out of stock, search, and filter (`All`, `In Stock`, `Out of Stock`).
+- **Grocery List**: Add, search, filter (`All`, `To Buy`, `Purchased`), check off, and remove items; clear purchased items; auto-generate missing ingredient lists from selected recipes or the upcoming 7 days (comparing against pantry with unit conversion); transfer purchased items directly into pantry stock.
+- **Accounts & AI Settings**: Register, sign in/out, and update profile name, password, typical servings, dietary preferences, and dietary restrictions with per-account data isolation and encrypted per-account AI provider settings.
 
 ## Run the backend
 
@@ -37,7 +48,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser. All `/api` requests are automatically proxied to the Go backend (`http://localhost:8080`).
+Open `http://localhost:5173` in your browser. All `/api` requests are automatically proxied to the Go backend (`http://localhost:8080`, overridable with `MEAL_PLANNER_API_TARGET`).
 
 To create an optimized production build:
 
@@ -48,50 +59,19 @@ npm run build
 
 ## Import recipes
 
-Open **Recipes → Import Recipe** and choose a webpage URL, a JSON paste or
-`.json` file, or pasted recipe text. Review and edit the draft in the recipe
-editor, then select **Save Recipe** to add it to your collection.
+Open **Recipes → Import Recipe** and choose a webpage URL, a JSON paste or `.json` file, or pasted recipe text. Review and edit the draft in the recipe editor, then select **Save Recipe** to add it to your collection.
 
-Native Recipe JSON, Schema.org Recipe JSON, and pages with Schema.org Recipe
-JSON-LD work without an AI provider. Pasted recipe text and webpages without
-usable JSON-LD require a signed-in account with an OpenAI-compatible provider.
-Add the provider's public HTTPS base URL (including any prefix such as `/v1`),
-model name, and optional API key in **Account & Preferences → AI Provider
-Settings**. Save the settings before testing the connection. AI imports send
-the recipe text to that provider. A blank key field keeps your saved key when the Base URL stays the same.
-Changing the Base URL clears the old key. Enter a new key on the same save
-to configure the new provider, or select **Delete Key** to remove it.
+Native Recipe JSON, Schema.org Recipe JSON, and pages with Schema.org Recipe JSON-LD work without an AI provider. Pasted recipe text and webpages without usable JSON-LD require a signed-in account with an OpenAI-compatible provider. Add the provider's public HTTPS base URL (including any prefix such as `/v1`), model name, and optional API key in **Account & Preferences → AI Provider Settings**. Save the settings before testing the connection. AI imports send the recipe text to that provider. A blank key field keeps your saved key when the Base URL stays the same. Changing the Base URL clears the old key. Enter a new key on the same save to configure the new provider, or select **Delete Key** to remove it.
 
 ### AI key storage and production HTTPS
 
-Generate a 32-byte server encryption secret encoded in standard Base64 with
-`openssl rand -base64 32`. Store it in your deployment's secret manager and
-inject it into the **Go backend environment** as
-`MEAL_PLANNER_AI_ENCRYPTION_KEY`. Keep it stable across restarts and backend
-instances that share the SQLite database. Replacing the deployment secret
-requires users to replace their saved provider keys. If the secret is absent
-or invalid, the API rejects new keys and cannot use existing keys. Imports
-that need no provider key remain available.
+Generate a 32-byte server encryption secret encoded in standard Base64 with `openssl rand -base64 32`. Store it in your deployment's secret manager and inject it into the **Go backend environment** as `MEAL_PLANNER_AI_ENCRYPTION_KEY`. Keep it stable across restarts and backend instances that share the SQLite database. Replacing the deployment secret requires users to replace their saved provider keys. If the secret is absent or invalid, the API rejects new keys and cannot use existing keys. Imports that need no provider key remain available.
 
-Serve the app over HTTPS in production and route same-origin `/api` requests
-directly to the Go API over HTTPS. The backend supports
-`-tls-cert /path/to/fullchain.pem -tls-key /path/to/privkey.pem` for TLS.
-If a same-host reverse proxy terminates TLS, set
-`MEAL_PLANNER_TRUST_LOOPBACK_PROXY=true` on the backend. Configure the proxy
-to overwrite `X-Forwarded-Proto` with the actual client protocol and connect
-to the Go API over loopback. The API trusts this header only from loopback
-peers with the setting enabled.
+Serve the app over HTTPS in production and route same-origin `/api` requests directly to the Go API over HTTPS. The backend supports `-tls-cert /path/to/fullchain.pem -tls-key /path/to/privkey.pem` for TLS. If a same-host reverse proxy terminates TLS, set `MEAL_PLANNER_TRUST_LOOPBACK_PROXY=true` on the backend. Configure the proxy to overwrite `X-Forwarded-Proto` with the actual client protocol and connect to the Go API over loopback. The API trusts this header only from loopback peers with the setting enabled.
 
-For local development with a loopback provider such as llama-swap, set
-`MEAL_PLANNER_LOCAL_AI_BASE_URL=http://localhost:8080/v1` on the backend before
-starting it. Configure the same Base URL in Account Settings. Run the Go API
-on a different port, for example `go run . -port 18080`, and point Vite at it
-with `MEAL_PLANNER_API_TARGET=http://localhost:18080 npm run dev`. The exception
-allows only that exact provider URL. Webpage import still requires a public
-destination.
+For local development with a loopback provider such as llama-swap, set `MEAL_PLANNER_LOCAL_AI_BASE_URL=http://localhost:8080/v1` on the backend before starting it. Configure the same Base URL in Account Settings. Run the Go API on a different port, for example `go run . -port 18080`, and point Vite at it with `MEAL_PLANNER_API_TARGET=http://localhost:18080 npm run dev`. The exception allows only that exact provider URL. Webpage import still requires a public destination.
 
-Keep request bodies out of production access logs. The frontend sends provider
-keys only in the save request and settings responses report whether a key exists.
+Keep request bodies out of production access logs. The frontend sends provider keys only in the save request and settings responses report whether a key exists.
 
 ## Run tests
 
@@ -118,28 +98,56 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory
-SQLite. The CI workflow installs Chromium and its Linux dependencies and
-uploads Playwright traces when a test fails.
+Playwright starts Vite on port 15173 and the Go API on port 18080 with in-memory SQLite. The CI workflow installs Chromium and its Linux dependencies and uploads Playwright traces when a test fails.
 
 ## API endpoints
 
+### Recipes & Import
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/recipes` | List all recipes |
-| GET | `/api/recipes/search?q={query}` | Search recipes by name or ingredient keyword |
+| GET | `/api/recipes` | List recipes; supports `difficulty`, `min_prep_time_minutes`, `max_prep_time_minutes`, `pantry_only`, `ingredients`, and `rank` filters |
+| GET | `/api/recipes/search?q={query}` | Search recipes by keyword and optional filter query parameters |
 | POST | `/api/recipes` | Create a recipe |
 | PUT | `/api/recipes/{id}` | Update an existing recipe |
 | DELETE | `/api/recipes/{id}` | Delete a recipe |
-| GET | `/api/calendar?start=YYYY-MM-DD&days=7` | Get calendar days and assigned meals |
-| POST | `/api/calendar/meals` | Assign or replace a meal (`date`, `meal_type`, `recipe_id`) |
+| GET | `/api/recipes/{id}/ingredients` | List structured ingredient links for a recipe |
+| PUT | `/api/recipes/{id}/ingredients` | Replace structured ingredient links for a recipe |
+| POST | `/api/recipes/import` | Preview a draft using `{"source":"url","url":"…"}`, `{"source":"json","json":{…}}`, or `{"source":"text","text":"…"}` |
+
+### Calendar & Meal Completion
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/calendar?start=YYYY-MM-DD&days=7` | Get calendar days (`1–31`) and assigned meals |
+| POST | `/api/calendar/meals` | Assign or replace a meal (`date`, `meal_type`, `recipe_id`) with pantry availability notice |
 | DELETE | `/api/calendar/meals?date=YYYY-MM-DD&meal_type=breakfast` | Remove a meal assignment |
+| POST | `/api/calendar/meals/complete` | Mark a meal completed (`meal_id`) and deduct ingredients from pantry |
+
+### Ingredients, Pantry & Grocery List
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/ingredients` | List account-scoped ingredients |
+| POST | `/api/ingredients` | Create an ingredient |
+| DELETE | `/api/ingredients/{id}` | Delete an unused ingredient (`409` if referenced) |
+| GET | `/api/pantry-items` | List pantry items (alias: `/api/pantry`) |
+| POST | `/api/pantry-items` | Add to pantry stock using validated units (alias: `/api/pantry`) |
+| PUT | `/api/pantry-items` | Upsert a pantry item quantity and unit |
+| PUT | `/api/pantry-items/{id}` | Update quantity and unit for a pantry ingredient (alias: `/api/pantry/{id}`) |
+| DELETE | `/api/pantry-items/{id}` | Delete a pantry item (alias: `/api/pantry/{id}`) |
+| GET | `/api/grocery-list` | List grocery items (alias: `/api/grocery`) |
+| POST | `/api/grocery-list` | Add or merge an unpurchased grocery item (alias: `/api/grocery`) |
+| PUT | `/api/grocery-list/{id}` | Update a grocery item (name, quantity, unit, purchased status) |
+| DELETE | `/api/grocery-list/{id}` | Delete a grocery item (alias: `/api/grocery/{id}`) |
+| POST | `/api/grocery-list/generate` | Compute missing ingredient requirements for `recipe_ids` and optionally add to list (`add_to_list`) |
+| POST | `/api/grocery-list/{id}/transfer` | Transfer a purchased grocery item into pantry stock and remove it from the grocery list |
+
+### Accounts & AI Provider Settings
+| Method | Endpoint | Description |
+|---|---|---|
 | POST | `/api/accounts` | Register with `name`, `password`, `dietary_preferences`, `dietary_restrictions`, and `typical_servings`; signs in on success |
 | POST | `/api/accounts/login` | Sign in with `name` and `password` |
 | POST | `/api/accounts/logout` | Sign out and invalidate the current session |
 | GET | `/api/account` | Get the signed-in user's profile |
 | PUT | `/api/account` | Update the signed-in user's profile; `password` is optional |
-| POST | `/api/recipes/import` | Preview a draft using `{"source":"url","url":"…"}`, `{"source":"json","json":{…}}`, or `{"source":"text","text":"…"}` |
 | GET | `/api/account/ai-settings` | Read the signed-in user's public provider settings |
 | PUT | `/api/account/ai-settings` | Save `base_url` and `model`, optionally replace `api_key` or send `delete_api_key: true` |
 | DELETE | `/api/account/ai-settings` | Remove the signed-in user's provider configuration and key |
